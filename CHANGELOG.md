@@ -8,6 +8,23 @@ title shows which one is running. Downloads:
 Setup guides: [SHOCKWAVE.md](SHOCKWAVE.md), [ESCALATED.md](ESCALATED.md),
 [SHARED_CONTROL.md](SHARED_CONTROL.md).
 
+## 0.9.0
+
+- **Run Over** button on ground vehicles that can crush, dozers and supply
+  trucks included: a move on which they swerve at nearby enemy soldiers and
+  any vehicles they can crush, then rejoin their path. Stop or any new order
+  ends it.
+- **Repair and Return** button for vehicles, infantry and helicopters: the
+  unit gets fixed the fastest way (in place, at a repair point or by a unit
+  that repairs, allies' included), then goes back to where the order was
+  given. Any new order cancels it.
+- **Artillery slayer**: slayers drive only until their gun reaches the
+  ordered spot and you can see it. If no enemy artillery is left there, they
+  back up home. They no longer follow artillery that drives away out of
+  range.
+- The Artillery Slayer button has a red frame, like Run Over.
+- The window title reads **Shared Control 0.9.0**.
+
 ## 0.8.1
 
 - **General Powers tabs**: a grey **All** tab comes first and is selected by
