@@ -3105,14 +3105,14 @@ void AIGroup::setReverseMoveRequestedForGroup(Bool requested)
 	}
 }
 
-void AIGroup::setArtillerySlayerRequestedForGroup(Bool requested)
+void AIGroup::setArtillerySlayerRequestedForGroup(Bool requested, const Coord3D *spot)
 {
 	std::list<Object *>::iterator i;
 	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
 	{
 		AIUpdateInterface *ai = (*i)->getAIUpdateInterface();
 		if (ai)
-			ai->setArtillerySlayerRequested(requested);
+			ai->setArtillerySlayerRequested(requested, spot);
 	}
 }
 

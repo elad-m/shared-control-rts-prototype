@@ -280,6 +280,7 @@ AIUpdateInterface::AIUpdateInterface( Thing *thing, const ModuleData* moduleData
 	m_reverseMoveRequested = FALSE;
 	m_pilotAutoReturnPending = FALSE;
 	m_artillerySlayerRequested = FALSE;
+	m_artillerySlayerSpot.zero();
 	m_artillerySlayerReturnPending = FALSE;
 	m_artillerySlayerHome.zero();
 	m_runOverRequested = FALSE;

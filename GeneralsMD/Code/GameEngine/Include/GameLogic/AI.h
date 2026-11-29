@@ -1012,7 +1012,7 @@ public:
 	Bool setWeaponLockForGroup( WeaponSlotType weaponSlot, WeaponLockType lockType ); ///< Set the groups' weapon choice.
 	void releaseWeaponLockForGroup(WeaponLockType lockType);///< Clear each guys weapon choice
 	void setReverseMoveRequestedForGroup(Bool requested);		///< TheSuperHackers @feature Mark or clear a pending reverse-move order on every member
-	void setArtillerySlayerRequestedForGroup(Bool requested);	///< TheSuperHackers @feature Mark or clear a pending artillery-slayer order on every member
+	void setArtillerySlayerRequestedForGroup(Bool requested, const Coord3D *spot);	///< TheSuperHackers @feature Mark or clear a pending artillery-slayer order on every member
 	void setRunOverRequestedForGroup(Bool requested, const Coord3D *destination = nullptr);	///< TheSuperHackers @feature Mark or clear a pending run-over order on every member
 	void groupRepairReturn();	///< TheSuperHackers @feature Every member gets fixed the fastest way, then goes back
 	void setWeaponSetFlag( WeaponSetType wst );

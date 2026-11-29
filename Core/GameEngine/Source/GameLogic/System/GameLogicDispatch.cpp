@@ -554,10 +554,10 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 			{
 				Coord3D dest = msg->getArgument( 0 )->location;
 				currentlySelectedGroup->releaseWeaponLockForGroup(LOCKED_TEMPORARILY);	// release any temporary locks.
-				currentlySelectedGroup->setArtillerySlayerRequestedForGroup(TRUE);
+				currentlySelectedGroup->setArtillerySlayerRequestedForGroup(TRUE, &dest);
 				currentlySelectedGroup->groupAttackMoveToPosition( &dest, NO_MAX_SHOTS_LIMIT, CMD_FROM_PLAYER );
 				// Drop the request on any member that did not start the attack move.
-				currentlySelectedGroup->setArtillerySlayerRequestedForGroup(FALSE);
+				currentlySelectedGroup->setArtillerySlayerRequestedForGroup(FALSE, nullptr);
 			}
 			break;
 		}

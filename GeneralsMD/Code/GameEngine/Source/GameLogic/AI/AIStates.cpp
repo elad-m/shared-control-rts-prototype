@@ -3526,6 +3526,8 @@ AIAttackMoveToState::AIAttackMoveToState( StateMachine *machine ) : AIMoveToStat
 	m_artillerySlayerHome.zero();
 	m_artillerySlayerChaseStart.zero();
 	m_artillerySlayerNextScan = 0;
+	m_artillerySlayerSpot.zero();
+	m_artillerySlayerLetGo = INVALID_ID;
 	m_attackMoveMachine = newInstance(AIAttackMoveStateMachine)(getMachineOwner(), "AIAttackMoveMachine");
 	m_attackMoveMachine->initDefaultState();
 }
@@ -3582,7 +3584,8 @@ AsciiString AIAttackMoveToState::getName(  ) const
 }
 #endif
 
-static Bool isArtilleryUnit(const Object *obj);	// TheSuperHackers @feature artillery slayer rule, below
+static Bool isArtilleryUnit(const Object *obj);	// TheSuperHackers @feature artillery slayer rules, below
+static Bool isDrivingAway(const Object *obj, const Object *from);
 
 //----------------------------------------------------------------------------------------------------------
 StateReturnType AIAttackMoveToState::onEnter()
@@ -3595,10 +3598,11 @@ StateReturnType AIAttackMoveToState::onEnter()
 	m_retryCount = ATTACK_RETRY_COUNT;
 	m_frameToSleepUntil = 0;
 	// Always take the request, so it cannot linger and turn some later attack move into one.
-	m_artillerySlayer = ai->takeArtillerySlayerRequest();
+	m_artillerySlayer = ai->takeArtillerySlayerRequest(&m_artillerySlayerSpot);
 	m_artillerySlayerHome = *owner->getPosition();
 	m_artillerySlayerChaseStart = m_artillerySlayerHome;
 	m_artillerySlayerNextScan = 0;
+	m_artillerySlayerLetGo = INVALID_ID;
 
 	return AIMoveToState::onEnter();
 }
@@ -3631,7 +3635,12 @@ StateReturnType AIAttackMoveToState::update()
 	{
 		const Real chaseLimit = 2.0f * TheAI->getAdjustedVisionRangeForObject(owner, AI_VISIONFACTOR_OWNERTYPE | AI_VISIONFACTOR_MOOD);
 		const Real chasedSqr = sqr(owner->getPosition()->x - m_artillerySlayerChaseStart.x) + sqr(owner->getPosition()->y - m_artillerySlayerChaseStart.y);
-		if (chasedSqr > sqr(chaseLimit))
+		// Like an attack move, a slayer does not follow a target that drives out of range.
+		const Object *victim = m_attackMoveMachine->getGoalObject();
+		const Bool letGo = artillerySlayerMustLetGo(victim);
+		if (letGo)
+			m_artillerySlayerLetGo = victim->getID();
+		if (letGo || chasedSqr > sqr(chaseLimit))
 		{
 			m_attackMoveMachine->setState( AI_IDLE );
 			forceRetargetThisFrame = true;
@@ -3654,7 +3663,7 @@ StateReturnType AIAttackMoveToState::update()
 		{
 			Object *victim = m_attackMoveMachine->getGoalObject();
 			const Weapon *weapon = owner->getCurrentWeapon();
-			if (victim && !victim->isEffectivelyDead() && weapon && weapon->isWithinAttackRange(owner, victim))
+			if (victim && !victim->isEffectivelyDead() && !isDrivingAway(victim, owner) && weapon && weapon->isWithinAttackRange(owner, victim))
 			{
 				const Real closeEnough = max(weapon->getTemplate()->getMinimumAttackRange() + 10.0f, 25.0f)
 					+ owner->getGeometryInfo().getBoundingCircleRadius() + victim->getGeometryInfo().getBoundingCircleRadius();
@@ -3679,7 +3688,16 @@ StateReturnType AIAttackMoveToState::update()
 
 	if (m_artillerySlayer && m_attackMoveMachine->isInIdleState())
 	{
+		const Bool scanDue = TheGameLogic->getFrame() >= m_artillerySlayerNextScan;
 		Object *artillery = findArtillerySlayerTarget();
+		if (artillery == nullptr && scanDue && artillerySlayerCoversSpot())
+		{
+			// The weapon reaches the spot the order was given for and there is no artillery (left) to shoot,
+			// so there is nothing to drive on for: back up home.
+			m_artillerySlayer = FALSE;
+			ai->requestArtillerySlayerReturn(&m_artillerySlayerHome);
+			return STATE_SUCCESS;
+		}
 		if (artillery != nullptr)
 		{
 			ai->friend_endingMove();
@@ -3790,17 +3808,69 @@ static Bool isArtilleryUnit(const Object *objOther)
 		return weapon->getTemplate()->getMinimumAttackRange() >= ARTILLERY_MIN_DEAD_ZONE || weapon->getAttackRange(objOther) >= ARTILLERY_MIN_RANGE;
 }
 
+static Bool isDrivingAway(const Object *obj, const Object *from)
+{
+	const PhysicsBehavior *physics = obj->getPhysics();
+	if (physics == nullptr || physics->getVelocityMagnitude() < 0.1f)
+		return FALSE;
+	const Coord3D *velocity = physics->getVelocity();
+	return velocity->x * (obj->getPosition()->x - from->getPosition()->x) + velocity->y * (obj->getPosition()->y - from->getPosition()->y) > 0.0f;
+}
+
+//----------------------------------------------------------------------------------------------------------
+/** Artillery slayer: a target that is driving away, or did before, only counts while it is in range. */
+Bool AIAttackMoveToState::artillerySlayerMustLetGo(const Object *victim) const
+{
+	if (victim == nullptr || victim->isEffectivelyDead())
+		return FALSE;
+	const Object *owner = getMachineOwner();
+	if (victim->getID() != m_artillerySlayerLetGo && !isDrivingAway(victim, owner))
+		return FALSE;
+	const Weapon *weapon = owner->getCurrentWeapon();
+	return weapon != nullptr && !weapon->isWithinAttackRange(owner, victim);
+}
+
 class PartitionFilterArtillery : public PartitionFilter
 {
 public:
+	PartitionFilterArtillery(const AIAttackMoveToState *slayer) : m_slayer(slayer) { }
 	virtual Bool allow(Object *objOther) override
 	{
-		return isArtilleryUnit(objOther);
+		return isArtilleryUnit(objOther) && !m_slayer->artillerySlayerMustLetGo(objOther);
 	}
 #if defined(RTS_DEBUG)
 	virtual const char* debugGetName() override { return "PartitionFilterArtillery"; }
 #endif
+private:
+	const AIAttackMoveToState *m_slayer;
 };
+
+//----------------------------------------------------------------------------------------------------------
+/** Artillery slayer: how far the unit's main gun reaches, 0 if it has none for ground targets. Weapons
+	* measure from edge to edge, so this allows for the unit's own size and that of a vehicle out there. */
+static Real artillerySlayerReach(const Object *obj)
+{
+	const Real VEHICLE_RADIUS = 25.0f;
+	const Weapon *weapon = obj->getWeaponInWeaponSlot(PRIMARY_WEAPON);
+	if (weapon == nullptr || (weapon->getAntiMask() & WEAPON_ANTI_GROUND) == 0)
+		return 0.0f;
+	return weapon->getAttackRange(obj) + obj->getGeometryInfo().getBoundingCircleRadius() + VEHICLE_RADIUS;
+}
+
+//----------------------------------------------------------------------------------------------------------
+/** Artillery slayer: can the unit hit the spot it was sent to, and see what is there? A spot in the fog
+	* tells nothing, so the unit keeps coming until its player sees it. */
+Bool AIAttackMoveToState::artillerySlayerCoversSpot() const
+{
+	const Object *owner = getMachineOwner();
+	const Real reach = artillerySlayerReach(owner);
+	const Real distSqr = sqr(owner->getPosition()->x - m_artillerySlayerSpot.x) + sqr(owner->getPosition()->y - m_artillerySlayerSpot.y);
+	if (reach <= 0.0f || distSqr > sqr(reach))
+		return FALSE;
+	const Player *player = owner->getControllingPlayer();
+	return player == nullptr || player->getPlayerType() != PLAYER_HUMAN
+		|| ThePartitionManager->getShroudStatusForPlayer(player->getPlayerIndex(), &m_artillerySlayerSpot) == CELLSHROUD_CLEAR;
+}
 
 //----------------------------------------------------------------------------------------------------------
 Object *AIAttackMoveToState::findArtillerySlayerTarget()
@@ -3813,9 +3883,12 @@ Object *AIAttackMoveToState::findArtillerySlayerTarget()
 	Object *owner = getMachineOwner();
 	AIUpdateInterface *ai = owner->getAI();
 	// Artillery within sight of the path, not just within weapon range.
-	const Real range = TheAI->getAdjustedVisionRangeForObject(owner, AI_VISIONFACTOR_OWNERTYPE | AI_VISIONFACTOR_MOOD);
+	Real range = TheAI->getAdjustedVisionRangeForObject(owner, AI_VISIONFACTOR_OWNERTYPE | AI_VISIONFACTOR_MOOD);
 	if (range <= 0.0f)
 		return nullptr;
+	// Many guns shoot further than they see. A little more than the reach, so that artillery just out of it
+	// is gone after before the unit decides that there is nothing (left) to do.
+	range = max(range, artillerySlayerReach(owner) + 50.0f);
 
 	UnsignedInt flags = AI::CAN_ATTACK;
 	if (TheAI->getAiData()->m_attackUsesLineOfSight && owner->isKindOf(KINDOF_ATTACK_NEEDS_LINE_OF_SIGHT))
@@ -3823,7 +3896,7 @@ Object *AIAttackMoveToState::findArtillerySlayerTarget()
 	if (owner->getControllingPlayer() && owner->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN)
 		flags |= AI::UNFOGGED;
 
-	PartitionFilterArtillery isArtillery;
+	PartitionFilterArtillery isArtillery(this);
 	return TheAI->findClosestEnemy(owner, range, flags, ai->getAttackInfo(), &isArtillery);
 }
 

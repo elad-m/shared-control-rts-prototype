@@ -572,6 +572,7 @@ EMPTY_DTOR(AIPickUpCrateState)
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(AIAttackMoveToState, "AIAttackMoveToState")
 public:
 	AIAttackMoveToState( StateMachine *machine );
+	Bool artillerySlayerMustLetGo(const Object *victim) const;	///< TheSuperHackers @feature Artillery slayer target filter
 	//virtual ~AIAttackMoveToState();
 
 	virtual Bool isAttack() const override { return m_attackMoveMachine ? m_attackMoveMachine->isInAttackState() : FALSE; }
@@ -594,6 +595,9 @@ protected:
 	Coord3D				m_artillerySlayerHome;		///< Where the order was given.
 	Coord3D				m_artillerySlayerChaseStart;	///< Where the current chase left the path.
 	UnsignedInt		m_artillerySlayerNextScan;	///< Next frame to look for artillery.
+	Coord3D				m_artillerySlayerSpot;		///< Where the order points.
+	ObjectID			m_artillerySlayerLetGo;	///< Drove out of range: shot at again in range, but not gone after.
+	Bool artillerySlayerCoversSpot() const;
 	Object *findArtillerySlayerTarget();
 protected:
 	// snapshot interface

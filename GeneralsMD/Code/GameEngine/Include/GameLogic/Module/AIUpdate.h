@@ -496,8 +496,8 @@ public:
 	// TheSuperHackers @feature Artillery slayer. The request is set just before the attack move is
 	// issued and taken up by the attack-move state. When that attack move ends, the state asks for
 	// the trip home, which starts once the unit is idle; any order given first cancels it.
-	void setArtillerySlayerRequested(Bool requested) { m_artillerySlayerRequested = requested; }
-	Bool takeArtillerySlayerRequest() { const Bool requested = m_artillerySlayerRequested; m_artillerySlayerRequested = FALSE; return requested; }
+	void setArtillerySlayerRequested(Bool requested, const Coord3D *spot) { m_artillerySlayerRequested = requested; if (spot) m_artillerySlayerSpot = *spot; }
+	Bool takeArtillerySlayerRequest(Coord3D *spot) { const Bool requested = m_artillerySlayerRequested; m_artillerySlayerRequested = FALSE; *spot = m_artillerySlayerSpot; return requested; }
 	void requestArtillerySlayerReturn(const Coord3D *home) { m_artillerySlayerHome = *home; m_artillerySlayerReturnPending = TRUE; }
 
 	// TheSuperHackers @feature Run-over move. The request is set while the move order is being issued;
@@ -820,6 +820,7 @@ private:
 	Bool				m_reverseMoveRequested;			///< Only set while a reverse-move order is being issued; not saved.
 	Bool				m_pilotAutoReturnPending;		///< A freshly ejected pilot that will head for safety once idle; not saved.
 	Bool				m_artillerySlayerRequested;		///< Only set while an artillery-slayer order is being issued; not saved.
+	Coord3D			m_artillerySlayerSpot;				///< Where that order points, before formation offsets; not saved.
 	Bool				m_artillerySlayerReturnPending;	///< An artillery slayer that will back up home once idle; not saved.
 	Coord3D			m_artillerySlayerHome;			///< Where the artillery-slayer order was given.
 	// TheSuperHackers @feature Run-over move; none of it is saved.
