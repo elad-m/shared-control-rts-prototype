@@ -2922,12 +2922,11 @@ void ControlBar::setControlCommand( GameWindow *button, const CommandButton *com
 
 	setCommandBarBorder(button, commandButton->getCommandButtonMappedBorderType());
 	// TheSuperHackers @feature Frames tell the code-built buttons apart from attack move.
-	if( commandButton->getCommandType() == GUI_COMMAND_ARTILLERY_SLAYER )
-		GadgetButtonSetBorder(button, GameMakeColor(0, 0, 0, 255));
+	// Red for the moves that kill, white for plain movement, green for repair.
+	if( commandButton->getCommandType() == GUI_COMMAND_ARTILLERY_SLAYER || commandButton->getCommandType() == GUI_COMMAND_RUN_OVER )
+		GadgetButtonSetBorder(button, GameMakeColor(226, 44, 32, 255));
 	else if( commandButton->getCommandType() == GUI_COMMAND_REVERSE_MOVE )
 		GadgetButtonSetBorder(button, GameMakeColor(255, 255, 255, 255));
-	else if( commandButton->getCommandType() == GUI_COMMAND_RUN_OVER )
-		GadgetButtonSetBorder(button, GameMakeColor(226, 44, 32, 255));
 	else if( commandButton->getCommandType() == GUI_COMMAND_REPAIR_RETURN )
 		GadgetButtonSetBorder(button, GameMakeColor(74, 206, 92, 255));
 
