@@ -1078,6 +1078,7 @@ set(GAMEENGINE_SRC
 #    Source/GameLogic/System/CaveSystem.cpp
 #    Source/GameLogic/System/CrateSystem.cpp
 #    Source/GameLogic/System/Damage.cpp
+    Source/GameLogic/System/FeatureTest.cpp
     Source/GameLogic/System/GameLogic.cpp
 #    Source/GameLogic/System/GameLogicDispatch.cpp
 #    Source/GameLogic/System/RankInfo.cpp
@@ -1151,6 +1152,10 @@ endif()
 add_library(z_gameengine STATIC)
 
 target_sources(z_gameengine PRIVATE ${GAMEENGINE_SRC})
+
+if(RTS_FEATURE_TESTS)
+    target_compile_definitions(z_gameengine PRIVATE RTS_FEATURE_TESTS)
+endif()
 
 target_include_directories(z_gameengine PUBLIC
     Include

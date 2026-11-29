@@ -36,6 +36,7 @@
 #include "GameClient/GameText.h"
 #include "GameNetwork/NetworkDefs.h"
 #include "WWLib/trim.h"
+#include "GameLogic/FeatureTest.h"
 
 
 
@@ -803,6 +804,27 @@ Int parseNoShaders(char *args[], int)
 	return 1;
 }
 
+#ifdef RTS_FEATURE_TESTS
+// TheSuperHackers @feature Feature tests: play the cases of the given directory.
+Int parseFeatureTest(char *args[], int num)
+{
+	if (num > 1)
+	{
+		FeatureTest::configure(args[1]);
+		TheWritableGlobalData->m_initialFile = FeatureTest::getMapPath();
+		TheWritableGlobalData->m_playIntro = FALSE;
+		TheWritableGlobalData->m_playSizzle = FALSE;
+	}
+	return 2;
+}
+
+Int parseFeatureTestUnattended(char *args[], int)
+{
+	FeatureTest::setUnattended();
+	return 1;
+}
+#endif
+
 Int parseNoLogo(char *args[], int)
 {
 	TheWritableGlobalData->m_playIntro = FALSE;
@@ -1165,6 +1187,10 @@ static CommandLineParam paramsForStartup[] =
 static CommandLineParam paramsForEngineInit[] =
 {
 	{ "-nologo", parseNoLogo }, // TheSuperHackers @tweak Is now available in Release builds.
+#ifdef RTS_FEATURE_TESTS
+	{ "-featureTest", parseFeatureTest },
+	{ "-featureTestUnattended", parseFeatureTestUnattended },
+#endif
 	{ "-noshellmap", parseNoShellMap },
 	{ "-noShellAnim", parseNoWindowAnimation }, // TheSuperHackers @tweak Is now available in Release builds.
 	{ "-xres", parseXRes },

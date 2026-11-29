@@ -83,6 +83,7 @@
 #include "GameLogic/CaveSystem.h"
 #include "GameLogic/CrateSystem.h"
 #include "GameLogic/FPUControl.h"
+#include "GameLogic/FeatureTest.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
@@ -3925,6 +3926,10 @@ void GameLogic::update()
 	TheWeaponStore->UPDATE();
 	TheLocomotorStore->UPDATE();
 	TheVictoryConditions->UPDATE();
+
+#ifdef RTS_FEATURE_TESTS
+	FeatureTest::updateLogic();
+#endif
 
 	{
 		//Handle disabled statii (and re-enable objects once frame matches)

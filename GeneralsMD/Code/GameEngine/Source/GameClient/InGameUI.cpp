@@ -79,6 +79,7 @@
 #include "GameLogic/AIGuard.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/FeatureTest.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/ScriptEngine.h"
@@ -3825,6 +3826,9 @@ void InGameUI::postWindowDraw()
 //-------------------------------------------------------------------------------------------------
 void InGameUI::postDraw()
 {
+#ifdef RTS_FEATURE_TESTS
+	FeatureTest::draw();
+#endif
 
 	// render our display strings for the messages if on
 	if( m_messagesOn )
