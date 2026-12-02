@@ -28,6 +28,7 @@
 #include "Common/Team.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
+#include "Common/Upgrade.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
@@ -36,9 +37,14 @@
 #include "GameClient/KeyDefs.h"
 #include "GameClient/View.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/AIStateMachine.h"
+#include "GameLogic/Damage.h"
+#include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/FireWeaponWhenDeadBehavior.h"
+#include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
@@ -54,7 +60,7 @@ namespace
 	enum Phase { PHASE_LOADING, PHASE_CLEAR, PHASE_SPAWN, PHASE_SETTLE, PHASE_FROZEN, PHASE_START, PHASE_RUN, PHASE_DONE, PHASE_FINISHED };
 
 	const UnsignedInt SETTLE_FRAMES = 3;
-	const UnsignedInt TIMEOUT_FRAMES = 110 * LOGICFRAMES_PER_SECOND;
+	const UnsignedInt TIMEOUT_FRAMES = 150 * LOGICFRAMES_PER_SECOND;
 	const UnsignedInt QUIET_FRAMES = 2 * LOGICFRAMES_PER_SECOND;	// everyone idle this long means it is over
 	const Real RANGE_FRACTION = 0.88f;		// artillery must not get closer than this part of its own range
 	const Real STOP_TOLERANCE = 30.0f;		// how far a unit may roll on
@@ -62,15 +68,22 @@ namespace
 	const Real PUSH_IN = 80.0f;						// a tank on artillery gets this close
 	const size_t COMMENT_LENGTH = 600;
 	const Real HOME_TOLERANCE = 60.0f;
+	const Real ARRIVE_TOLERANCE = 60.0f;	// run over: this close to its destination counts as there, more in a group
+	const Real ROLL_AFTER_STOP = 40.0f;		// run over: how far a unit may roll on after Stop
 
 	struct Spawn
 	{
 		Bool mine;
+		Bool ally;
 		std::string name;
 		Real x, y;
-		std::string role;		// mine: artillery or tank. enemy: target (has to die), left (has to survive), runner, soldier.
-		Bool moves;					// enemies: drives off to moveX, moveY when the case starts
+		// mine: artillery or tank (slayer); crusher, infantry, or helper (gets no order) for run over.
+		// enemy: target (has to die), left (has to survive), runner, soldier. Run over: victim (has to be
+		// run over), safe (must not be run over), prey (counted only). Allies are always safe.
+		std::string role;
+		Bool moves;					// enemies: drive off to moveX, moveY when the case starts. mine: its own destination
 		Real moveX, moveY;
+		std::vector<std::string> flags;	// awake: fights back. inside: into the building spawned last. deploy: sets up first
 	};
 
 	struct Case
@@ -82,6 +95,13 @@ namespace
 		std::vector<Spawn> spawns;
 		std::string todo;
 		std::vector<std::string> expect;
+		std::string order;	// slayer, runover or move
+		Real delay;					// seconds before the order
+		Real stopAfter;			// seconds after the order that Stop is given, -1 for never
+		Real limit;					// run over: seconds a unit may take to arrive, -1 for no limit
+		Bool guns;					// run over: my units may shoot; otherwise only running over kills
+		Bool free;					// run over: played freely, so where my units end up is not judged
+		std::string enemyUpgrade;	// an upgrade the enemy has in this case
 	};
 
 	struct Track
@@ -108,10 +128,34 @@ namespace
 		Int deadAfter;					// enemies: frames after the order, -1 while alive
 		Real deadAtProgress;		// enemies: how far my first unit was then
 		Bool deadReturning;			// enemies: my first unit was already heading home
+		// Run over.
+		std::string label;
+		Bool helper;
+		Coord3D to;							// mine: its destination
+		Int group;							// mine: units sent to the same place
+		Int lane;								// enemies: the unit of mine whose way they are near
+		Bool crushed;						// enemies: died run over
+		Bool hiddenNear;				// enemies: hidden (stealthed, not detected) while a unit of mine was within 110
+		Bool wantedNear;				// enemies: counted as a run-over victim by a unit of mine within 110
+		Bool chased;						// enemies: a unit of mine swerved at it
+		Real mineNearest;						// enemies: nearest a unit of mine came
+		Real nearSide;						// enemies: then, how far beside that unit's heading
+		Real nearSpeed;						// enemies: then, that unit's speed
+		Real moved;								// enemies: furthest from where it was put
+		Real givenUpAt;						// enemies: how far the unit chasing it was when it gave up, -1 if never
+		std::string killer;				// enemies: what dealt the last damage, when not run over
+		Real offCourse;					// mine: furthest from the line home - destination
+		Int arrivedAfter;				// mine: frames after the order, -1 until there
+		Coord3D stopPos;
+		Real afterStop;					// mine: how far it went after Stop
 	};
 
 	std::string s_directory;
 	Bool s_unattended = FALSE;
+	Bool s_fast = FALSE;						// fast forward (Tab)
+	Int s_normalFps = 0;					// the speed limits to go back to after fast forward
+	Int s_normalLogicFps = 0;
+	const Int FAST_FPS = 4 * LOGICFRAMES_PER_SECOND;
 	std::vector<Case> s_cases;
 	Int s_current = 0;
 	Phase s_phase = PHASE_LOADING;
@@ -131,6 +175,29 @@ namespace
 	Bool s_pausedBeforeTyping = FALSE;
 	std::wstring s_comment;
 	std::set<Int> s_usedKeys;			// went down here, so they must not come up elsewhere
+	Bool s_wantOrder = FALSE;				// the case gives its order itself
+	Bool s_ordered = FALSE;
+	Bool s_stopped = FALSE;
+	UnsignedInt s_orderAt = 0;
+	UnsignedInt s_orderFrame = 0;
+
+	Bool isRunOverCase()
+	{
+		return s_cases[s_current].order == "runover" || s_cases[s_current].order == "move";
+	}
+
+	Bool hasFlag(const Spawn &spawn, const char *flag)
+	{
+		for (size_t i = 0; i < spawn.flags.size(); ++i)
+			if (spawn.flags[i] == flag)
+				return TRUE;
+		return FALSE;
+	}
+
+	Bool isNumber(const std::string &text)
+	{
+		return !text.empty() && (isdigit((unsigned char)text[0]) || text[0] == '-' || text[0] == '.');
+	}
 
 	Real flatDistance(const Coord3D &a, const Coord3D &b)
 	{
@@ -200,20 +267,51 @@ namespace
 				current.manual = fields[2] == "manual";
 				current.fog = FALSE;
 				current.spot.set((Real)atof(fields[3].c_str()), (Real)atof(fields[4].c_str()), 0.0f);
+				current.order = "slayer";
+				current.delay = 0.0f;
+				current.stopAfter = current.limit = -1.0f;
+				current.guns = FALSE;
+				current.free = FALSE;
+				current.enemyUpgrade.clear();
 			}
-			else if ((key == "mine" || key == "enemy") && fields.size() >= 5)
+			else if ((key == "mine" || key == "enemy" || key == "ally") && fields.size() >= 5)
 			{
 				Spawn spawn;
 				spawn.mine = key == "mine";
+				spawn.ally = key == "ally";
 				spawn.name = fields[1];
 				spawn.x = (Real)atof(fields[2].c_str());
 				spawn.y = (Real)atof(fields[3].c_str());
 				spawn.role = fields[4];
-				spawn.moves = fields.size() >= 7;
-				spawn.moveX = spawn.moves ? (Real)atof(fields[5].c_str()) : 0.0f;
-				spawn.moveY = spawn.moves ? (Real)atof(fields[6].c_str()) : 0.0f;
+				spawn.moves = FALSE;
+				spawn.moveX = spawn.moveY = 0.0f;
+				for (size_t i = 5; i < fields.size(); ++i)
+				{
+					if (!spawn.moves && i + 1 < fields.size() && isNumber(fields[i]) && isNumber(fields[i + 1]))
+					{
+						spawn.moves = TRUE;
+						spawn.moveX = (Real)atof(fields[i].c_str());
+						spawn.moveY = (Real)atof(fields[++i].c_str());
+					}
+					else if (!fields[i].empty())
+						spawn.flags.push_back(fields[i]);
+				}
 				current.spawns.push_back(spawn);
 			}
+			else if (key == "order" && fields.size() >= 2)
+				current.order = fields[1];
+			else if (key == "delay" && fields.size() >= 2)
+				current.delay = (Real)atof(fields[1].c_str());
+			else if (key == "stop" && fields.size() >= 2)
+				current.stopAfter = (Real)atof(fields[1].c_str());
+			else if (key == "limit" && fields.size() >= 2)
+				current.limit = (Real)atof(fields[1].c_str());
+			else if (key == "guns")
+				current.guns = TRUE;
+			else if (key == "free")
+				current.free = TRUE;
+			else if (key == "upgrade" && fields.size() >= 2)
+				current.enemyUpgrade = fields[1];
 			else if (key == "fog")
 				current.fog = TRUE;
 			else if (key == "do" && fields.size() >= 2)
@@ -228,9 +326,27 @@ namespace
 			s_error = "cases.txt has no cases";
 	}
 
+	// Would it blow up if run over? The same test the run-over move makes.
+	Bool explodesWhenRunOver(const Object *obj)
+	{
+		static const NameKeyType key_deathWeapon = NAMEKEY("FireWeaponWhenDeadBehavior");
+		DamageInfo crushed;
+		crushed.in.m_damageType = DAMAGE_CRUSH;
+		crushed.in.m_deathType = DEATH_CRUSHED;
+		for (BehaviorModule **module = obj->getBehaviorModules(); *module; ++module)
+			if ((*module)->getModuleNameKey() == key_deathWeapon && static_cast<FireWeaponWhenDeadBehavior *>(*module)->wouldFireOnDeath(&crushed))
+				return TRUE;
+		return FALSE;
+	}
+
 	Player *enemyPlayer()
 	{
 		return ThePlayerList->findPlayerWithNameKey(NAMEKEY("EnemyArmy"));
+	}
+
+	Player *allyPlayer()
+	{
+		return ThePlayerList->findPlayerWithNameKey(NAMEKEY("Friends"));
 	}
 
 	void clearArena()
@@ -240,7 +356,7 @@ namespace
 		{
 			next = obj->getNextObject();
 			const Player *player = obj->getControllingPlayer();
-			if (player == ThePlayerList->getLocalPlayer() || player == enemyPlayer())
+			if (player == ThePlayerList->getLocalPlayer() || player == enemyPlayer() || (player && player == allyPlayer()))
 				TheGameLogic->destroyObject(obj);
 		}
 		s_mine.clear();
@@ -257,9 +373,29 @@ namespace
 		return weapon ? weapon->getAttackRange(obj) + obj->getGeometryInfo().getBoundingCircleRadius() + 25.0f : 0.0f;
 	}
 
+	// The enemy has only the upgrade this case asks for.
+	void setEnemyUpgrade(const std::string &name)
+	{
+		static const UpgradeTemplate *s_given = nullptr;
+		Player *enemy = enemyPlayer();
+		if (enemy == nullptr)
+			return;
+		if (s_given != nullptr)
+			enemy->removeUpgrade(s_given);
+		s_given = nullptr;
+		if (name.empty())
+			return;
+		s_given = TheUpgradeCenter->findUpgrade(name.c_str());
+		if (s_given == nullptr)
+			s_error = "no upgrade " + name;
+		else
+			enemy->addUpgrade(s_given, UPGRADE_STATUS_COMPLETE);
+	}
+
 	void spawnCase()
 	{
 		const Case &test = s_cases[s_current];
+		setEnemyUpgrade(test.enemyUpgrade);
 		const Int me = ThePlayerList->getLocalPlayer()->getPlayerIndex();
 		if (test.fog && s_revealed)
 			ThePartitionManager->undoRevealMapForPlayerPermanently(me);
@@ -271,11 +407,12 @@ namespace
 
 		Coord3D middle;
 		middle.zero();
+		Object *lastBuilding = nullptr;
 		for (size_t i = 0; i < test.spawns.size(); ++i)
 		{
 			const Spawn &spawn = test.spawns[i];
 			const ThingTemplate *thing = TheThingFactory->findTemplate(spawn.name.c_str(), FALSE);
-			Player *player = spawn.mine ? ThePlayerList->getLocalPlayer() : enemyPlayer();
+			Player *player = spawn.mine ? ThePlayerList->getLocalPlayer() : (spawn.ally ? allyPlayer() : enemyPlayer());
 			Object *obj = (thing && player) ? TheThingFactory->newObject(thing, player->getDefaultTeam()) : nullptr;
 			if (obj == nullptr)
 			{
@@ -290,12 +427,19 @@ namespace
 			{
 				// Survive, so that every case gets to its end.
 				obj->getBodyModule()->setIndestructible(TRUE);
+				// Run over: hold fire, so that whoever dies was run over.
+				if (isRunOverCase() && !test.guns)
+					obj->setStatus(MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_NO_ATTACK));
 			}
-			else if (obj->getAI())
+			else if (obj->getAI() && !hasFlag(spawn, "awake"))
 			{
 				// The enemy stands there: the case is about what my units do.
 				obj->getAI()->setAttitude(ATTITUDE_SLEEP);
 			}
+			if (obj->isKindOf(KINDOF_STRUCTURE))
+				lastBuilding = obj;
+			else if (hasFlag(spawn, "inside") && lastBuilding && lastBuilding->getContain())
+				lastBuilding->getContain()->addToContain(obj);
 
 			Track track;
 			track.id = obj->getID();
@@ -315,15 +459,72 @@ namespace
 			track.firedAt = track.deadAtProgress = -1.0f;
 			track.deadAfter = -1;
 			track.deadReturning = FALSE;
+			track.label = spawn.name;
+			track.helper = spawn.role == "helper";
+			track.to = test.spot;
+			if (spawn.mine && spawn.moves)
+				track.to.set(spawn.moveX, spawn.moveY, 0.0f);
+			track.group = 0;
+			track.lane = -1;
+			track.crushed = FALSE;
+			track.hiddenNear = FALSE;
+			track.wantedNear = FALSE;
+			track.chased = FALSE;
+			track.mineNearest = 1.0e6f;
+			track.nearSide = track.nearSpeed = track.moved = 0.0f;
+			track.givenUpAt = -1.0f;
+			track.offCourse = 0.0f;
+			track.arrivedAfter = -1;
+			track.stopPos = pos;
+			track.afterStop = 0.0f;
 			(spawn.mine ? s_mine : s_enemies).push_back(track);
 			middle.x += pos.x / test.spawns.size();
 			middle.y += pos.y / test.spawns.size();
 		}
+		// Run over: units sent to the same place are one group; enemies belong to the way they are nearest to.
+		Real low = 1.0e6f, high = -1.0e6f;
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			s_mine[i].group = (Int)i;
+			for (size_t j = 0; j < i; ++j)
+				if (flatDistance(s_mine[j].to, s_mine[i].to) < 1.0f)
+				{
+					s_mine[i].group = s_mine[j].group;
+					break;
+				}
+			if (!s_mine[i].helper)
+			{
+				low = min(low, min(s_mine[i].home.y, s_mine[i].to.y));
+				high = max(high, max(s_mine[i].home.y, s_mine[i].to.y));
+			}
+		}
+		for (size_t e = 0; e < s_enemies.size(); ++e)
+		{
+			Real best = 1.0e6f;
+			for (size_t i = 0; i < s_mine.size(); ++i)
+			{
+				const Real off = fabs(s_enemies[e].home.y - (s_mine[i].home.y + s_mine[i].to.y) * 0.5f);
+				if (!s_mine[i].helper && off < best)
+				{
+					best = off;
+					s_enemies[e].lane = (Int)i;
+				}
+			}
+		}
+
 		// Far enough out to see home, target and spot together.
+		Real zoom = 1.2f;
 		if (!s_mine.empty())
 			middle.x = (s_mine[0].home.x + test.spot.x) * 0.5f;
+		if (isRunOverCase() && high >= low)
+		{
+			middle.x = (s_mine[0].home.x + s_mine[0].to.x) * 0.5f;
+			middle.y = (low + high) * 0.5f;
+			if (high - low > 250.0f)
+				zoom = 1.7f;
+		}
 		TheTacticalView->setZoomLimited(FALSE);
-		TheTacticalView->setZoom(1.2f);
+		TheTacticalView->setZoom(zoom);
 		TheTacticalView->lookAt(&middle);
 	}
 
@@ -376,20 +577,143 @@ namespace
 			to.set(spawn.moveX, spawn.moveY, TheTerrainLogic->getGroundHeight(spawn.moveX, spawn.moveY));
 			obj->getAI()->aiMoveToPositionEvenIfSleeping(&to, CMD_FROM_SCRIPT);
 		}
+		// Units that have to set up first (Nuke Cannon) fire at the ground off to the side until the order.
+		size_t mine = 0;
+		for (size_t i = 0; i < test.spawns.size(); ++i)
+		{
+			const Spawn &spawn = test.spawns[i];
+			if (!spawn.mine || mine >= s_mine.size())
+				continue;
+			Object *obj = TheGameLogic->findObjectByID(s_mine[mine++].id);
+			if (obj && obj->getAI() && hasFlag(spawn, "deploy"))
+			{
+				Coord3D ground = *obj->getPosition();
+				ground.y += 420.0f;
+				obj->getAI()->aiAttackPosition(&ground, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+			}
+		}
 	}
 
-	void giveOrder()
+	void selectMine(Int group)
 	{
 		GameMessage *select = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND);
 		select->appendBooleanArgument(TRUE);
 		for (size_t i = 0; i < s_mine.size(); ++i)
-			select->appendObjectIDArgument(s_mine[i].id);
-		GameMessage *order = TheMessageStream->appendMessage(GameMessage::MSG_DO_ARTILLERY_SLAYER);
-		order->appendLocationArgument(s_cases[s_current].spot);
+			if (!s_mine[i].helper && (group < 0 || s_mine[i].group == group))
+				select->appendObjectIDArgument(s_mine[i].id);
+	}
+
+	void giveOrder()
+	{
+		const std::string &kind = s_cases[s_current].order;
+		const GameMessage::Type type = kind == "runover" ? GameMessage::MSG_DO_RUN_OVER
+			: (kind == "move" ? GameMessage::MSG_DO_MOVETO : GameMessage::MSG_DO_ARTILLERY_SLAYER);
+		std::set<Int> done;
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			if (s_mine[i].helper || done.count(s_mine[i].group) > 0)
+				continue;
+			done.insert(s_mine[i].group);
+			selectMine(s_mine[i].group);
+			GameMessage *order = TheMessageStream->appendMessage(type);
+			order->appendLocationArgument(s_mine[i].to);
+		}
+		s_ordered = TRUE;
+		s_orderFrame = TheGameLogic->getFrame();
+	}
+
+	void giveStop()
+	{
+		selectMine(-1);
+		TheMessageStream->appendMessage(GameMessage::MSG_DO_STOP);
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			const Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
+			if (obj)
+				s_mine[i].stopPos = *obj->getPosition();
+		}
+		s_stopped = TRUE;
+	}
+
+	void measureRunOver()
+	{
+		const UnsignedInt now = TheGameLogic->getFrame();
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			Track &track = s_mine[i];
+			const Object *obj = TheGameLogic->findObjectByID(track.id);
+			if (obj == nullptr || track.helper)
+				continue;
+			const Coord3D &pos = *obj->getPosition();
+			track.spotNow = flatDistance(pos, track.to);
+			Int together = 0;
+			for (size_t j = 0; j < s_mine.size(); ++j)
+				if (!s_mine[j].helper && s_mine[j].group == track.group)
+					++together;
+			if (track.arrivedAfter < 0 && track.spotNow <= ARRIVE_TOLERANCE + 30.0f * (together - 1))
+				track.arrivedAfter = (Int)(now - s_orderFrame);
+			const Real length = flatDistance(track.home, track.to);
+			if (length > 1.0f)
+			{
+				const Real side = fabs((track.to.x - track.home.x) * (pos.y - track.home.y) - (track.to.y - track.home.y) * (pos.x - track.home.x)) / length;
+				track.offCourse = max(track.offCourse, side);
+			}
+			if (s_stopped)
+				track.afterStop = max(track.afterStop, flatDistance(pos, track.stopPos));
+		}
+		for (size_t i = 0; i < s_enemies.size(); ++i)
+		{
+			Track &track = s_enemies[i];
+			Object *obj = TheGameLogic->findObjectByID(track.id);
+			if (track.deadAfter < 0 && obj && !obj->isEffectivelyDead())
+			{
+				const Bool hiddenNow = obj->testStatus(OBJECT_STATUS_STEALTHED) && !obj->testStatus(OBJECT_STATUS_DETECTED);
+				track.moved = max(track.moved, flatDistance(*obj->getPosition(), track.home));
+				for (size_t j = 0; j < s_mine.size(); ++j)
+				{
+					Object *mine = TheGameLogic->findObjectByID(s_mine[j].id);
+					if (mine == nullptr || s_mine[j].helper)
+						continue;
+					const Real d = flatDistance(*mine->getPosition(), *obj->getPosition());
+					if (d < track.mineNearest)
+					{
+						track.mineNearest = d;
+						const Coord3D *dir = mine->getUnitDirectionVector2D();
+						track.nearSide = fabs(dir->x * (obj->getPosition()->y - mine->getPosition()->y) - dir->y * (obj->getPosition()->x - mine->getPosition()->x));
+						track.nearSpeed = mine->getPhysics() ? mine->getPhysics()->getVelocityMagnitude() * LOGICFRAMES_PER_SECOND : 0.0f;
+					}
+					const AIUpdateInterface *ai = mine->getAI();
+					if (ai && ai->friend_getRunOverVictim() == obj->getID())
+						track.chased = TRUE;
+					if (ai && ai->friend_getRunOverGivenUp() == obj->getID() && track.givenUpAt < 0)
+						track.givenUpAt = d;
+					if (d <= 110.0f)
+					{
+						track.hiddenNear = track.hiddenNear || hiddenNow;
+						track.wantedNear = track.wantedNear || (ai && ai->friend_isRunOverVictim(obj));
+					}
+				}
+			}
+			if (track.deadAfter >= 0 || (obj && !obj->isEffectivelyDead()))
+				continue;
+			track.deadAfter = (Int)(now - s_phaseFrame);
+			const DamageInfo *info = (obj && obj->getBodyModule()) ? obj->getBodyModule()->getLastDamageInfo() : nullptr;
+			track.crushed = info != nullptr && (info->in.m_damageType == DAMAGE_CRUSH || info->in.m_deathType == DEATH_CRUSHED);
+			if (info != nullptr && !track.crushed)
+			{
+				const Object *source = TheGameLogic->findObjectByID(info->in.m_sourceID);
+				track.killer = std::string(source ? source->getTemplate()->getName().str() : "something gone") + " (damage type " + number((Real)info->in.m_damageType) + ")";
+			}
+		}
 	}
 
 	void measure()
 	{
+		if (isRunOverCase())
+		{
+			measureRunOver();
+			return;
+		}
 		const Coord3D &spot = s_cases[s_current].spot;
 		const Bool allDead = hasRole("target") && livingWithRole("target") == 0;
 		for (size_t i = 0; i < s_mine.size(); ++i)
@@ -453,6 +777,74 @@ namespace
 			s_passed = FALSE;
 	}
 
+	std::string seconds(Int frames)
+	{
+		return number(frames / (Real)LOGICFRAMES_PER_SECOND) + " s";
+	}
+
+	void judgeRunOver()
+	{
+		const Case &test = s_cases[s_current];
+		Int victims = 0, victimsRunOver = 0, safeRunOver = 0;
+		for (size_t i = 0; i < s_enemies.size(); ++i)
+		{
+			if (s_enemies[i].role == "victim")
+			{
+				++victims;
+				if (s_enemies[i].crushed)
+					++victimsRunOver;
+			}
+			else if (s_enemies[i].role == "safe" && s_enemies[i].crushed)
+				++safeRunOver;
+		}
+		if (victims > 0)
+			check(victimsRunOver == victims, "run over " + number((Real)victimsRunOver) + " of the " + number((Real)victims) + " that have to be");
+		if (hasRole("safe"))
+			check(safeRunOver == 0, "run over though they must be left alone: " + number((Real)safeRunOver));
+
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			const Track &track = s_mine[i];
+			if (track.helper)
+				continue;
+			const std::string who = number((Real)(i + 1)) + " " + track.label + ": ";
+			const Object *obj = TheGameLogic->findObjectByID(track.id);
+			if (obj == nullptr)
+			{
+				check(FALSE, who + "is gone");
+				continue;
+			}
+			if (test.stopAfter >= 0.0f)
+			{
+				check(s_stopped, who + "was given Stop");
+				check(track.afterStop <= ROLL_AFTER_STOP, who + "went " + number(track.afterStop) + " after Stop");
+				check(track.arrivedAfter < 0, who + "stayed short of its destination");
+			}
+			else if (!test.free)
+			{
+				check(track.arrivedAfter >= 0, who + (track.arrivedAfter >= 0 ? "reached its destination after " + seconds(track.arrivedAfter)
+					: "did not reach its destination, ended " + number(track.spotNow) + " from it"));
+				if (test.limit > 0.0f && track.arrivedAfter >= 0)
+					check(track.arrivedAfter <= test.limit * LOGICFRAMES_PER_SECOND, who + "took " + seconds(track.arrivedAfter)
+						+ ", at most " + number(test.limit) + " s allowed");
+			}
+			if (test.manual && obj->getAI())
+				check(!(obj->getAI()->getCurrentStateID() == AI_GUARD && obj->getAI()->getGuardMode() == GUARDMODE_GUARD_FLYING_UNITS_ONLY),
+					who + "Guard Air was not switched on");
+			Int nearby = 0, runOver = 0;
+			for (size_t e = 0; e < s_enemies.size(); ++e)
+			{
+				if (s_enemies[e].lane != (Int)i || (s_enemies[e].role != "victim" && s_enemies[e].role != "prey"))
+					continue;
+				++nearby;
+				if (s_enemies[e].crushed)
+					++runOver;
+			}
+			s_verdict.push_back("note  " + who + "ran over " + number((Real)runOver) + " of " + number((Real)nearby)
+				+ " near its way, up to " + number(track.offCourse) + " off its line");
+		}
+	}
+
 	void judge(Bool timedOut)
 	{
 		s_verdict.clear();
@@ -461,6 +853,11 @@ namespace
 			check(FALSE, s_error);
 		if (timedOut)
 			check(FALSE, "not finished after " + number(TIMEOUT_FRAMES / (Real)LOGICFRAMES_PER_SECOND) + " s");
+		if (isRunOverCase())
+		{
+			judgeRunOver();
+			return;
+		}
 		if (hasRole("target"))
 			check(livingWithRole("target") == 0, "artillery targets still alive: " + number((Real)livingWithRole("target")));
 		// Back home and idle, or with a tank along, shooting at soldiers is fine.
@@ -520,11 +917,27 @@ namespace
 
 	void noteDeaths()
 	{
+		// Run over: who is left, and whether my side could see them.
+		for (size_t i = 0; isRunOverCase() && i < s_enemies.size(); ++i)
+		{
+			const Object *obj = TheGameLogic->findObjectByID(s_enemies[i].id);
+			if (s_enemies[i].deadAfter >= 0 || obj == nullptr || s_enemies[i].role == "building")
+				continue;
+			const Bool hidden = obj->testStatus(OBJECT_STATUS_STEALTHED) && !obj->testStatus(OBJECT_STATUS_DETECTED);
+			s_verdict.push_back("note  " + s_enemies[i].role + " " + number((Real)(i + 1)) + " " + s_enemies[i].label + " is alive"
+				+ (hidden ? ", hidden" : "") + (explodesWhenRunOver(obj) ? ", would blow up if run over" : "") + (s_enemies[i].hiddenNear ? ", was hidden when one of mine came near" : "")
+				+ ", nearest " + number(s_enemies[i].mineNearest) + " (" + number(s_enemies[i].nearSide) + " beside its heading, at speed " + number(s_enemies[i].nearSpeed) + ")"
+				+ (s_enemies[i].wantedNear ? ", a victim" : ", never a victim") + (s_enemies[i].chased ? ", chased" : ", never chased")
+				+ ", moved " + number(s_enemies[i].moved)
+				+ (s_enemies[i].givenUpAt >= 0.0f ? ", given up " + number(s_enemies[i].givenUpAt) + " away" : std::string())
+				+ (obj->getContainedBy() ? ", inside" : ""));
+		}
 		for (size_t i = 0; i < s_enemies.size(); ++i)
 			if (s_enemies[i].deadAfter >= 0)
 				s_verdict.push_back("note  " + s_enemies[i].role + " " + number((Real)(i + 1)) + " died after "
-					+ number(s_enemies[i].deadAfter / (Real)LOGICFRAMES_PER_SECOND) + " s, my first unit at "
-					+ number(s_enemies[i].deadAtProgress) + (s_enemies[i].deadReturning ? " (heading home or there)" : " (heading out)"));
+					+ number(s_enemies[i].deadAfter / (Real)LOGICFRAMES_PER_SECOND) + " s"
+					+ (isRunOverCase() ? (s_enemies[i].crushed ? std::string(", run over") : ", not run over, last hit by " + s_enemies[i].killer) : ", my first unit at "
+					+ number(s_enemies[i].deadAtProgress) + (s_enemies[i].deadReturning ? " (heading home or there)" : " (heading out)")));
 	}
 
 	std::string utf8(const std::wstring &text)
@@ -733,7 +1146,11 @@ void FeatureTest::updateLogic()
 
 		case PHASE_START:
 			startEnemies();
-			if (!s_cases[s_current].manual || s_unattended)
+			s_ordered = s_stopped = FALSE;
+			s_wantOrder = !s_cases[s_current].manual || s_unattended;
+			s_orderFrame = now;
+			s_orderAt = now + REAL_TO_INT(s_cases[s_current].delay * LOGICFRAMES_PER_SECOND);
+			if (s_wantOrder && now >= s_orderAt)
 				giveOrder();
 			s_quietSince = now;
 			setPhase(PHASE_RUN);
@@ -741,12 +1158,17 @@ void FeatureTest::updateLogic()
 
 		case PHASE_RUN:
 		{
+			if (s_wantOrder && !s_ordered && now >= s_orderAt)
+				giveOrder();
+			if (s_ordered && !s_stopped && s_cases[s_current].stopAfter >= 0.0f
+				&& now >= s_orderFrame + REAL_TO_INT(s_cases[s_current].stopAfter * LOGICFRAMES_PER_SECOND))
+				giveStop();
 			measure();
-			Bool quiet = TRUE;
+			Bool quiet = !s_wantOrder || s_ordered;
 			for (size_t i = 0; i < s_mine.size(); ++i)
 			{
 				Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
-				if (obj && obj->getAI() && (!obj->getAI()->isIdle() || obj->getAI()->isMoving()))
+				if (obj && !s_mine[i].helper && obj->getAI() && (!obj->getAI()->isIdle() || obj->getAI()->isMoving()))
 					quiet = FALSE;
 			}
 			if (!quiet)
@@ -836,11 +1258,29 @@ Bool FeatureTest::handleKey(Int key, Int state)
 	}
 	if (repeated)
 		return s_usedKeys.count(key) > 0;
-	if (state & (KEY_STATE_CONTROL | KEY_STATE_ALT))
+	if (state & (KEY_STATE_CONTROL | KEY_STATE_ALT | KEY_STATE_SHIFT))
 		return FALSE;
 	if (key == KEY_T)
 	{
 		startTyping(FALSE);
+		return TRUE;
+	}
+	if (key == KEY_TAB)
+	{
+		// Fast forward: let the game run 4 times as fast, until Tab again.
+		s_fast = !s_fast;
+		if (s_fast)
+		{
+			s_normalFps = TheFramePacer->getFramesPerSecondLimit();
+			s_normalLogicFps = TheFramePacer->getLogicTimeScaleFps();
+			TheFramePacer->setFramesPerSecondLimit(max(s_normalFps, FAST_FPS));
+			TheFramePacer->setLogicTimeScaleFps(FAST_FPS);
+		}
+		else
+		{
+			TheFramePacer->setFramesPerSecondLimit(s_normalFps);
+			TheFramePacer->setLogicTimeScaleFps(s_normalLogicFps);
+		}
 		return TRUE;
 	}
 	if (s_phase == PHASE_FINISHED)
@@ -942,7 +1382,21 @@ void FeatureTest::draw()
 			}
 			text.push_back(std::make_pair("Automatic check: " + std::string(s_passed ? "PASS" : "FAIL") + ", " + number((Real)good) + " things OK", s_passed ? green : red));
 		}
-		if (s_phase >= PHASE_SETTLE)
+		if (s_phase >= PHASE_SETTLE && isRunOverCase())
+		{
+			for (size_t i = 0; i < s_mine.size(); ++i)
+			{
+				if (s_mine[i].helper)
+					continue;
+				Int runOver = 0;
+				for (size_t e = 0; e < s_enemies.size(); ++e)
+					if (s_enemies[e].lane == (Int)i && s_enemies[e].crushed)
+						++runOver;
+				text.push_back(std::make_pair(number((Real)(i + 1)) + " " + s_mine[i].label + ": ran over " + number((Real)runOver)
+					+ ", " + number(s_mine[i].spotNow) + " to go", unitColor(i)));
+			}
+		}
+		else if (s_phase >= PHASE_SETTLE)
 		{
 			for (size_t i = 0; i < s_mine.size(); ++i)
 				text.push_back(std::make_pair(number((Real)(i + 1)) + " " + s_mine[i].role + ": range " + number(s_mine[i].range)
@@ -954,9 +1408,28 @@ void FeatureTest::draw()
 			keys = "FROZEN - [Space] start   [R] replay   [N] next   [T] note";
 		else if (s_phase == PHASE_RUN || s_phase == PHASE_DONE)
 			keys = "[P] pass   [F] fail (then write why)   [R] replay   [N] next   [T] note";
-		text.push_back(std::make_pair(std::string(keys), yellow));
+		text.push_back(std::make_pair(std::string(keys) + (s_fast ? "   [Tab] normal speed - FAST x4" : "   [Tab] fast x4"), yellow));
 
-		if (s_phase >= PHASE_SETTLE)
+		if (s_phase >= PHASE_SETTLE && isRunOverCase())
+		{
+			for (size_t i = 0; i < s_mine.size(); ++i)
+			{
+				const Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
+				if (s_mine[i].helper || obj == nullptr)
+					continue;
+				drawCircle(s_mine[i].home, 18.0f, white);
+				drawCircle(s_mine[i].to, 18.0f, red);
+				drawLabel((Int)i, *obj->getPosition(), 25.0f, number((Real)(i + 1)), unitColor(i));
+			}
+			// Who must be left alone.
+			for (size_t i = 0; i < s_enemies.size() && i < 16; ++i)
+			{
+				const Object *obj = TheGameLogic->findObjectByID(s_enemies[i].id);
+				if (obj && !obj->isEffectivelyDead() && s_enemies[i].role == "safe" && obj->getContainedBy() == nullptr)
+					drawLabel(20 + (Int)i, *obj->getPosition(), 25.0f, "keep", green);
+			}
+		}
+		else if (s_phase >= PHASE_SETTLE)
 		{
 			for (size_t i = 0; i < s_mine.size(); ++i)
 				drawCircle(s_mine[i].home, 18.0f, white);

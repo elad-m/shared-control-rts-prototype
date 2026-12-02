@@ -1053,7 +1053,9 @@ private:
 	void clearExtraMoveSets();			///< TheSuperHackers @feature frees the cached set copies
 	Int getExtraSlotOrder( Int attackMoveSlot, Int *order ) const;	///< TheSuperHackers @feature preferred slots for the extra buttons
 	void addExtraMoveCommandsToMultiSelect();	///< TheSuperHackers @feature extra buttons on a multi-unit bar
-	static Bool canRunOver( const Object *obj );	///< TheSuperHackers @feature the unit gets the run-over button
+public:
+	static Bool canRunOver( const Object *obj );	///< TheSuperHackers @feature the unit gets the run-over button (and Shift+R)
+private:
 	enum { USUAL_ATTACK_MOVE_SLOT = 10 };	///< TheSuperHackers @feature where extra buttons go on a panel without attack move
 	const CommandButton *m_reverseMoveButton;
 	const CommandButton *m_artillerySlayerButton;

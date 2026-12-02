@@ -92,6 +92,9 @@ public:
 	// DamageModuleInterface
 	virtual void onDie( const DamageInfo *damageInfo ) override;
 
+	/// TheSuperHackers @feature Run-over move: would this death set off the death weapon? The same tests as onDie.
+	Bool wouldFireOnDeath( const DamageInfo *damageInfo );
+
 protected:
 
 	virtual void upgradeImplementation() override

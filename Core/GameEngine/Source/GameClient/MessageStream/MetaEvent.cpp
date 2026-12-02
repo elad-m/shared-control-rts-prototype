@@ -188,6 +188,7 @@ static const LookupListRec GameMessageMetaTypeNames[] =
 	{ "TOGGLE_PAUSE",															GameMessage::MSG_META_TOGGLE_PAUSE },
 	{ "TOGGLE_PAUSE_ALT",													GameMessage::MSG_META_TOGGLE_PAUSE_ALT },
 	{ "ARTILLERY_SLAYER",													GameMessage::MSG_META_ARTILLERY_SLAYER },
+	{ "RUN_OVER",																	GameMessage::MSG_META_RUN_OVER },
 	{ "STEP_FRAME",																GameMessage::MSG_META_STEP_FRAME },
 	{ "STEP_FRAME_ALT",														GameMessage::MSG_META_STEP_FRAME_ALT },
 	{ "DEMO_INSTANT_QUIT",												GameMessage::MSG_META_DEMO_INSTANT_QUIT },
@@ -386,6 +387,7 @@ MetaEventTranslator::MetaEventTranslator()
 	for (Int i = 0; i < NUM_MOUSE_BUTTONS; ++i) {
 		m_nextUpShouldCreateDoubleClick[i] = FALSE;
 	}
+	m_ownedKeyUp = MK_NONE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -604,6 +606,15 @@ void MetaEventTranslator::onKeyPressed(GameMessageDisposition &disp, Int systemK
 	// TheSuperHackers @info The regular key handler only triggers events when the mapped key is pressed,
 	// not when the modifier (CTRL, ALT, SHIFT) is pressed, unless the key is MK_NONE.
 
+	// TheSuperHackers @feature The release of the key that started run-over targeting is used up here,
+	// even when Shift was let go first: a bare R release is a command-bar hotkey (Guard Air on some units).
+	if ((systemKeyState & KEY_STATE_UP) != 0 && keyType != MK_NONE && keyType == m_ownedKeyUp)
+	{
+		m_ownedKeyUp = MK_NONE;
+		disp = DESTROY_MESSAGE;
+		return;
+	}
+
 	for (const MetaMapRec *map = TheMetaMap->getFirstMetaMapRec(); map; map = map->m_next)
 	{
 		if (!isMessageUsable(map->m_usableIn))
@@ -647,6 +658,8 @@ void MetaEventTranslator::onKeyPressed(GameMessageDisposition &disp, Int systemK
 				}
 
 				/*GameMessage *metaMsg =*/ TheMessageStream->appendMessage(map->m_meta);
+				if (map->m_meta == GameMessage::MSG_META_RUN_OVER && map->m_transition == DOWN)
+					m_ownedKeyUp = keyType;
 				//DEBUG_LOG(("Frame %d: MetaEventTranslator::translateGameMessage() normal: %s", TheGameLogic->getFrame(), findGameMessageNameByType(map->m_meta)));
 			}
 
@@ -903,6 +916,17 @@ void MetaMap::generateMetaMap()
 			map->m_key = MK_Y;
 			map->m_transition = DOWN;
 			map->m_modState = NONE;
+			map->m_usableIn = COMMANDUSABLE_GAME;
+		}
+	}
+	{
+		// TheSuperHackers @feature Run-over move. Plain R is a command-bar hotkey on many units, so Shift+R.
+		MetaMapRec *map = getMetaMapRec(GameMessage::MSG_META_RUN_OVER);
+		if (map->m_key == MK_NONE)
+		{
+			map->m_key = MK_R;
+			map->m_transition = DOWN;
+			map->m_modState = SHIFT;
 			map->m_usableIn = COMMANDUSABLE_GAME;
 		}
 	}

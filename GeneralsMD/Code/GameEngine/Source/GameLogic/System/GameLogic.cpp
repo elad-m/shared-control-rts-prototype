@@ -3917,6 +3917,11 @@ void GameLogic::update()
 	// End of frame clean-up
 	//
 
+#ifdef RTS_FEATURE_TESTS
+	// Before the dead are taken away, so the tests can tell what killed them.
+	FeatureTest::updateLogic();
+#endif
+
 	// destroy all pending objects
 	processDestroyList();
 
@@ -3926,10 +3931,6 @@ void GameLogic::update()
 	TheWeaponStore->UPDATE();
 	TheLocomotorStore->UPDATE();
 	TheVictoryConditions->UPDATE();
-
-#ifdef RTS_FEATURE_TESTS
-	FeatureTest::updateLogic();
-#endif
 
 	{
 		//Handle disabled statii (and re-enable objects once frame matches)

@@ -1,5 +1,7 @@
-"""Writes a feature test folder: arena.map (a flat, empty arena) and cases.txt (the artillery slayer cases).
-usage: make-feature-tests.py <output folder>
+"""Writes a feature test folder: arena.map (a flat, empty arena) and cases.txt (the scenarios).
+usage: make-feature-tests.py <output folder> [runover | slayer | sweep | all]
+  runover (the default): the run-over scenarios a player watches, and the two to play
+  slayer: the artillery slayer scenarios;  sweep: every vehicle with Run Over, unattended;  all: everything
 
 Run it with a build from build-feature-tests.cmd:  generalszh.exe -featureTest <output folder>
 Few units, many scenarios: the rules under test work from weapon data, not from unit names. The unit names
@@ -60,22 +62,23 @@ def arena():
     blend += struct.pack('<iiiii', 1, 0, 1, 1, 0) + text(TEXTURE)           # one texture class of one tile
     blend += struct.pack('<ii', 0, 0)                                       # no edge textures
 
-    def side(name, faction, human, enemy, color):
+    def side(name, faction, human, enemy, color, allies=''):
         return dictionary([
             ('playerName', name), ('playerIsHuman', human), ('playerDisplayName', WideText(name)),
-            ('playerFaction', faction), ('playerAllies', ''), ('playerEnemies', enemy), ('playerColor', color),
+            ('playerFaction', faction), ('playerAllies', allies), ('playerEnemies', enemy), ('playerColor', color),
         ]) + struct.pack('<i', 0)
 
     def team(name, owner):
         return dictionary([('teamName', name), ('teamOwner', owner), ('teamIsSingleton', True)])
 
-    sides = struct.pack('<i', 3)
+    sides = struct.pack('<i', 4)
     sides += side('', '', False, '', -1)
-    sides += side('ThePlayer', 'FactionAmerica', True, 'EnemyArmy', 0x2060E0 - 0x1000000)
-    sides += side('EnemyArmy', 'FactionGLA', False, 'ThePlayer', 0xE03020 - 0x1000000)
-    sides += struct.pack('<i', 3)
-    sides += team('team', '') + team('teamThePlayer', 'ThePlayer') + team('teamEnemyArmy', 'EnemyArmy')
-    sides += chunk('PlayerScriptsList', 1, b''.join(chunk('ScriptList', 1, b'') for _ in range(3)))
+    sides += side('ThePlayer', 'FactionAmerica', True, 'EnemyArmy', 0x2060E0 - 0x1000000, 'Friends')
+    sides += side('EnemyArmy', 'FactionGLA', False, 'ThePlayer Friends', 0xE03020 - 0x1000000)
+    sides += side('Friends', 'FactionAmerica', False, 'EnemyArmy', 0x30C060 - 0x1000000, 'ThePlayer')
+    sides += struct.pack('<i', 4)
+    sides += team('team', '') + team('teamThePlayer', 'ThePlayer') + team('teamEnemyArmy', 'EnemyArmy') + team('teamFriends', 'Friends')
+    sides += chunk('PlayerScriptsList', 1, b''.join(chunk('ScriptList', 1, b'') for _ in range(4)))
 
     waypoint = struct.pack('<ffffi', 900.0, 500.0, 0.0, 0.0, 0) + text('*Waypoints/Waypoint')
     waypoint += dictionary([('waypointID', 1), ('waypointName', 'InitialCameraPosition'), ('originalOwner', 'team')])
@@ -192,13 +195,221 @@ SCENARIOS = [
 ]
 
 
+# ---- run over ----
+
+X0, X1 = 500, 840                               # start and destination of a single way (short, so a case is quick to watch)
+LANES = [125, 375, 625, 875]                    # side by side ways across the 1000 high arena, apart enough not to steal soldiers
+REBEL = 'GLAInfantryRebel'
+CRUSADER = 'AmericaTankCrusader'
+GOES = 'Every unit reaches its red circle'
+
+# Five soldiers along a way: on it, beside it, up to 90 off (a unit looks 110 around itself).
+SPREAD = [(85, 0), (140, 45), (195, -60), (255, 90), (315, 0)]
+# Three soldiers beside the way, near enough to swerve at, far enough not to be hit without swerving.
+BESIDE = [(85, 50), (170, -50), (255, 50)]
+
+
+def crusher(name, y=Y, x=X0, to=None, role='crusher', flags=()):
+    to = to or (X1, y)
+    return [('mine', name, x, y, role) + tuple(to) + tuple(flags)]
+
+
+def rebels(points, role, y=Y, name=REBEL, owner='enemy', flags=(), to=None):
+    return [(owner, name, X0 + dx, y + dy, role) + (tuple(to) if to else ()) + tuple(flags) for dx, dy in points]
+
+
+def lanes(names):
+    units = []
+    for name, y in zip(names, LANES):
+        units += crusher(name, y) + rebels(SPREAD, 'prey', y)
+    return units
+
+
+def ran(text):
+    return 'It swerves at the soldiers on its way and runs over ' + text
+
+
+# Every vehicle that gets the Run Over button in ShockWave 1.201 (crusher level above 0, not an aircraft).
+VEHICLES = [
+    'AirF_AmericaVehicleDozer', 'AirF_AmericaVehicleTomahawk', 'AirForce_AmericaTankCrusader',
+    'AmericaTankAvenger', 'AmericaTankCrusader', 'AmericaTankMicrowave', 'AmericaTankPaladin',
+    'AmericaTankPlasmaTank', 'AmericaVehicleDozer', 'AmericaVehicleExoSuit', 'AmericaVehicleExoSuitMarine',
+    'AmericaVehicleExoSuitMissileDefender', 'AmericaVehicleExoSuitPathfinder', 'AmericaVehicleExoSuitRanger',
+    'AmericaVehicleHoverMRLS', 'AmericaVehicleHumvee', 'AmericaVehicleLockDownMRLS', 'AmericaVehicleMedic',
+    'AmericaVehicleTomahawk', 'Armor_AmericaTankAvenger', 'Armor_AmericaTankCrusader',
+    'Armor_AmericaTankDestroyer', 'Armor_AmericaTankMicrowave', 'Armor_AmericaTankPaladin',
+    'Armor_AmericaVehicleDozer', 'Armor_AmericaVehicleHumvee', 'Armor_AmericaVehicleMedic',
+    'Armor_AmericaVehicleSupplyTruck', 'Armor_ArmericaVehicleHowitzer', 'Chem_GLATankMarauder',
+    'Chem_GLATankScorpion', 'Chem_GLAVehicleBombTruck', 'Chem_GLAVehicleQuadCannon', 'Chem_GLAVehicleRocketBuggy',
+    'Chem_GLAVehicleScudLauncher', 'Chem_GLAVehicleTechnicalChassisFive', 'Chem_GLAVehicleTechnicalChassisFour',
+    'Chem_GLAVehicleTechnicalChassisOne', 'Chem_GLAVehicleTechnicalChassisSix',
+    'Chem_GLAVehicleTechnicalChassisThree', 'Chem_GLAVehicleTechnicalChassisTwo', 'Chem_GLAVehicleToxinTruck',
+    'ChinaTankBattleMaster_Var1', 'ChinaTankBattleMaster_Var2', 'ChinaTankBattleMaster_Var3',
+    'ChinaTankBattleMaster_Var4', 'ChinaTankDragon', 'ChinaTankECM', 'ChinaTankGattling', 'ChinaTankOverlord',
+    'ChinaVehicleBerserkMLRS', 'ChinaVehicleDozer', 'ChinaVehicleHackerVan', 'ChinaVehicleInfernoCannon',
+    'ChinaVehicleListeningOutpost', 'ChinaVehicleNukeLauncher', 'ChinaVehiclePropagandaTruck',
+    'ChinaVehicleSupplyTruck', 'ChinaVehicleTroopCrawler', 'Demo_GLATankMarauder', 'Demo_GLATankScorpion',
+    'Demo_GLAVehicleBRDM1', 'Demo_GLAVehicleBattleBus', 'Demo_GLAVehicleBombTruck', 'Demo_GLAVehicleQuadCannon',
+    'Demo_GLAVehicleRadarVan', 'Demo_GLAVehicleRocketBuggy', 'Demo_GLAVehicleScudLauncher',
+    'Demo_GLAVehicleTechnicalChassisFive', 'Demo_GLAVehicleTechnicalChassisFour',
+    'Demo_GLAVehicleTechnicalChassisOne', 'Demo_GLAVehicleTechnicalChassisSix',
+    'Demo_GLAVehicleTechnicalChassisThree', 'Demo_GLAVehicleTechnicalChassisTwo', 'Demo_GLAVehicleToxinTruck',
+    'GLATankCameleon', 'GLATankMarauder', 'GLATankScorpion_Var1', 'GLATankScorpion_Var2', 'GLAVehicleBattleBus',
+    'GLAVehicleBombTruck', 'GLAVehicleQuadCannon', 'GLAVehicleRadarVan', 'GLAVehicleRocketBuggy',
+    'GLAVehicleScudLauncher', 'GLAVehicleTechnicalChassisFive', 'GLAVehicleTechnicalChassisFour',
+    'GLAVehicleTechnicalChassisOne', 'GLAVehicleTechnicalChassisSix', 'GLAVehicleTechnicalChassisThree',
+    'GLAVehicleTechnicalChassisTwo', 'GLAVehicleToxinTruck', 'Ifna_ChinaVehicleHackerVan',
+    'Infa_ChinaTankGattling', 'Infa_ChinaTankOverlord', 'Infa_ChinaVehicleDozer',
+    'Infa_ChinaVehicleListeningOutpost', 'Infa_ChinaVehicleNukeLauncher', 'Infa_ChinaVehicleTroopCrawler',
+    'Lazr_AmericaTankAvenger', 'Lazr_AmericaTankCrusader', 'Lazr_AmericaTankMicrowave', 'Lazr_AmericaTankPaladin',
+    'Lazr_AmericaVehicleDozer', 'Lazr_AmericaVehicleHumvee', 'Lazr_AmericaVehicleMedic',
+    'Lazr_AmericaVehicleTomahawk', 'Nuke_ChinaTankBattleMaster', 'Nuke_ChinaTankDevastator',
+    'Nuke_ChinaTankDragon', 'Nuke_ChinaTankGattling', 'Nuke_ChinaTankOverlord', 'Nuke_ChinaVehicleDozer',
+    'Nuke_ChinaVehicleHackerVan', 'Nuke_ChinaVehicleInfernoCannon', 'Nuke_ChinaVehicleListeningOutpost',
+    'Nuke_ChinaVehicleNukeLauncher', 'Nuke_ChinaVehicleTroopCrawler', 'Salv_GLATankMarauder', 'Salv_GLATankT28',
+    'Salv_GLATankT64', 'Salv_GLATankT72', 'Salv_GLATankT80', 'Salv_GLAVehicleCombatBike', 'Salv_GLAVehicleGadfly',
+    'Salv_GLAVehicleLatrunArtillery', 'Salv_GLAVehicleQuadTank', 'Salv_GLAVehicleRadarVan',
+    'Salv_GLAVehicleScrapCar', 'Salv_GLAVehicleScudLauncher', 'Salv_GLAVehicleTechnical',
+    'Salv_GLAVehicleToxinTruck', 'Slth_GLATankScorpion', 'Slth_GLAVehicleQuadCannon', 'Slth_GLAVehicleRadarVan',
+    'Slth_GLAVehicleScudLauncher', 'Slth_GLAVehicleTechnical_Var1', 'Slth_GLAVehicleTechnical_Var2',
+    'Slth_GLAVehicleTechnical_Var3', 'Slth_GLAVehicleTechnical_Var4', 'Slth_GLAVehicleTechnical_Var5',
+    'Slth_GLAVehicleTechnical_Var6', 'Slth_GLAVehicleToxinTruck', 'Slth_MobileSupplyStash',
+    'Spec_ChinaTankBattleMaster', 'Spec_ChinaTankDragon', 'Spec_ChinaTankGattling', 'Spec_ChinaVehicleDozer',
+    'Spec_ChinaVehicleGrinderCannon', 'Spec_ChinaVehicleInfernoCannon', 'Spec_ChinaVehicleListeningOutpost',
+    'Spec_ChinaVehicleNukeLauncher', 'Spec_ChinaVehicleSeismicTank', 'Spec_ChinaVehicleTroopCrawler',
+    'SupW_AmericaTankAvenger', 'SupW_AmericaTankCrusader', 'SupW_AmericaTankMicrowave',
+    'SupW_AmericaTankShatterer', 'SupW_AmericaVehicleDozer', 'SupW_AmericaVehicleHumvee',
+    'SupW_AmericaVehicleMedic', 'SupW_AmericaVehicleTomahawk', 'Tank_ChinaReaperTank_Real',
+    'Tank_ChinaTankBattleMaster', 'Tank_ChinaTankDragon', 'Tank_ChinaTankECM', 'Tank_ChinaTankEmperor',
+    'Tank_ChinaTankGattling', 'Tank_ChinaTankWarMaster', 'Tank_ChinaVehicleDozer', 'Tank_ChinaVehicleSupplyTruck',
+    'Tank_ChinaVehicleTroopCrawler',
+]
+
+HEROES = ['AmericaInfantryColonelBurton', 'GLAInfantryJarmenKell', 'ChinaInfantryBlackLotus']
+
+
+def heroes(role, y):
+    # Heroes hide when they stand still; a Sentry Drone of mine (it gets no order) finds them.
+    units = [('enemy', name, X0 + 100 + 55 * i, y + (25 if i % 2 else -25), role) for i, name in enumerate(HEROES)]
+    units += [('enemy', 'GLAVehicleTechnicalChassisOne', X0 + 280, y, role)]
+    units += [('mine', 'AmericaVehicleSentryDrone', X0 + 155, y + 110, 'helper')]
+    return units
+
+
+WATCHED = [
+    dict(title='A line of soldiers on the way', units=crusher(CRUSADER) + rebels([(85, 0), (135, 0), (185, 0), (235, 0), (285, 0)], 'victim'),
+         expect=[ran('all five'), GOES]),
+    dict(title='A tight clump', units=crusher(CRUSADER) + rebels([(170 + dx, dy) for dx in (-25, 0, 25) for dy in (-20, 20)], 'victim'),
+         expect=[ran('all six'), GOES]),
+    dict(title='Soldiers on both sides', units=crusher(CRUSADER) + rebels([(70 + 50 * i, 45 if i % 2 else -45) for i in range(6)], 'victim'),
+         expect=[ran('all six, swerving left and right'), GOES]),
+    dict(title='Two soldiers right beside it - Battle Bus', units=crusher('GLAVehicleBattleBus') + rebels([(10, 60), (10, -60)], 'prey'),
+         expect=['It turns wide: it may run them over or give up on them', 'It does not go round and round: it gets there within 25 s', GOES], limit=25),
+    dict(title='Soldiers behind it', units=crusher(CRUSADER) + rebels([(-80, 0), (-90, 50), (-90, -50)], 'safe') + rebels([(130, 0), (200, 0)], 'victim'),
+         expect=['It does not turn back for the soldiers behind it (marked keep)', 'It runs over the two ahead', GOES]),
+    dict(title='Soldiers running away', units=crusher(CRUSADER) + rebels([(85, 0), (110, 40)], 'prey', to=(2500, Y)),
+         expect=['It chases them for at most 5 s or 170 off its way each, then goes on', GOES]),
+    dict(title='Soldiers crossing the way', units=crusher(CRUSADER) + rebels([(100, -200), (170, -200), (240, -200)], 'prey', to=(X0 + 170, Y + 400)),
+         expect=['It swerves at the ones that come near its way', GOES]),
+    dict(title='Seismic Tank - turns slowest', units=crusher('Spec_ChinaVehicleSeismicTank') + rebels(SPREAD, 'prey'),
+         expect=['It turns very slowly: it may give up on some', 'It does not go round and round: it gets there within 35 s', GOES], limit=35),
+    dict(title='Slowest and fastest: Overlord, Scud Launcher, Technical, Rocket Buggy',
+         units=lanes(['ChinaTankOverlord', 'GLAVehicleScudLauncher', 'GLAVehicleTechnicalChassisOne', 'GLAVehicleRocketBuggy']),
+         expect=['Each runs over soldiers near its own way; the slow ones may give up on the far ones', 'The fast ones do not overshoot and circle', GOES]),
+    dict(title='Odd ones: Exo Suit (walks), Medic Drone (small), Scrap Car',
+         units=lanes(['AmericaVehicleExoSuit', 'SupW_AmericaVehicleMedic', 'Salv_GLAVehicleScrapCar']),
+         expect=['Each runs over soldiers near its own way', GOES]),
+    dict(title='Nuke Cannon that is set up', units=crusher('ChinaVehicleNukeLauncher', flags=('deploy',)) + rebels(SPREAD, 'prey'),
+         expect=['It sets up and fires at the ground first (8 s), then gets the Run Over order', 'It packs up, drives, and runs over soldiers near its way', GOES], delay=8),
+    dict(title='Strength 3 (Overlord) against heroes and a Technical',
+         units=crusher('ChinaTankOverlord', LANES[1]) + heroes('victim', LANES[1]) + crusher(CRUSADER, LANES[2]) + heroes('safe', LANES[2]),
+         expect=['1 (Overlord) runs over all three heroes and the Technical', '2 (Crusader) cannot crush them and leaves them alone (marked keep)', GOES]),
+    dict(title='Left alone: allies, hidden soldiers, soldiers in a bunker',
+         units=crusher(CRUSADER) + rebels([(85, 30), (100, -30)], 'safe', name='AmericaInfantryRanger', owner='ally')
+         + rebels([(150, 30)], 'safe', name='GLAInfantryHijacker') + rebels([(185, -30)], 'safe', name='AmericaInfantryPathfinder')
+         + [('enemy', 'CivilianBunker01', X0 + 235, Y + 70, 'building')] + rebels([(235, 70), (235, 70)], 'safe', flags=('inside',))
+         + rebels([(300, 0)], 'victim'),
+         expect=['It leaves alone the allied Rangers, the hidden Hijacker and Pathfinder, and the soldiers in the bunker', 'It runs over the last soldier', GOES]),
+    dict(title='A normal move does not swerve', units=crusher(CRUSADER) + rebels([(80 + 45 * i, 60 if i % 2 else -60) for i in range(5)], 'safe'),
+         order='move', expect=['Ordered with a normal move: it drives straight past the soldiers (marked keep)', GOES]),
+    dict(title='Dangerous ones: Terrorist and Angry Mob', units=crusher(CRUSADER) + rebels([(100, 50)], 'safe', name='GLAInfantryTerrorist')
+         + rebels([(200, 0)], 'prey', name='GLAInfantryAngryMobNexus'),
+         expect=['It does not swerve at the Terrorist beside its way (marked keep): he blows up when run over', 'It swerves at the mob', GOES]),
+    dict(title='Demolitions soldiers without Suicide Bomb', units=crusher(CRUSADER) + rebels(BESIDE, 'victim', name='Demo_GLAInfantryRebel'),
+         expect=['The enemy has not researched Suicide Bomb: it runs over all three', GOES]),
+    dict(title='Demolitions soldiers with Suicide Bomb', upgrade='Demo_Upgrade_SuicideBomb',
+         units=crusher(CRUSADER) + rebels(BESIDE, 'safe', name='Demo_GLAInfantryRebel'),
+         expect=['The enemy has researched Suicide Bomb, so they blow up when killed: it leaves all three alone (marked keep)', GOES]),
+    dict(title='A soldier behind a building', units=crusher(CRUSADER) + [('enemy', 'CivilianHighrise01', X0 + 170, Y + 55, 'building')] + rebels([(170, 105)], 'prey'),
+         expect=['It does not get stuck against the building', GOES + ' within 30 s'], limit=30),
+    dict(title='Three tanks after one soldier', units=crusher(CRUSADER, Y - 45) + crusher(CRUSADER, Y, to=(X1, Y - 45)) + crusher(CRUSADER, Y + 45, to=(X1, Y - 45))
+         + rebels([(170, 0)], 'victim'),
+         expect=['The soldier is run over', 'The others do not get stuck on each other', GOES]),
+    dict(title='Tanks with soldiers of mine', units=crusher(CRUSADER, Y - 30) + crusher(CRUSADER, Y + 30, to=(X1, Y - 30))
+         + [('mine', 'AmericaInfantryRanger', X0 - 40, Y + dy, 'infantry', X1, Y - 30) for dy in (-30, 0, 30)]
+         + rebels([(100, 0), (170, 40), (235, -40)], 'prey'),
+         expect=['The tanks swerve at the enemy soldiers', 'My Rangers just walk there', GOES]),
+    dict(title='Stop during a swerve', units=crusher(CRUSADER) + rebels([(90, 85)], 'prey'), stop=2,
+         expect=['After 2 s, as it turns toward the soldier, it is given Stop', 'It stops at once and stays short of the red circle']),
+    dict(title='Soldiers standing on the destination', units=crusher(CRUSADER) + rebels([(340 + dx, dy) for dx in (-20, 20) for dy in (-20, 20)], 'prey'),
+         expect=['It runs over the ones it meets on the way in and stops on the red circle', GOES]),
+    dict(title='Soldiers shoot back', guns=True, units=crusher(CRUSADER) + rebels(SPREAD, 'prey', flags=('awake',)),
+         expect=['The soldiers fire at it; it still swerves at them', GOES]),
+    dict(title='Tank Hunters shoot back', guns=True, units=crusher(CRUSADER) + rebels(SPREAD, 'prey', name='GLAInfantryTunnelDefender', flags=('awake',)),
+         expect=['The rocket soldiers fire at it; it still swerves at them', GOES]),
+    dict(title='YOUR TURN: the Shift+R key', manual=True,
+         units=crusher('ChinaTankGattling', Y - 40) + crusher(CRUSADER, Y + 40) + [('mine', 'AmericaInfantryRanger', X0 - 60, Y, 'infantry')]
+         + rebels([(100, -30), (150, 30), (200, 0), (250, -40)], 'prey'),
+         todo='press Space, then try each step; R (without Shift) replays this scenario',
+         expect=['Select all three and press Shift+R: the run-over cursor shows. Shift+R again: it goes away',
+                 'Shift+R once more, then click the red circle: the tanks swerve at the soldiers, the Ranger walks',
+                 'Replay (R). This time let go of Shift before R: the Gattling Tank must NOT switch to Guard Air',
+                 'Also try: clicking while still holding Shift, and Shift+R with only the Ranger selected (nothing happens)']),
+    dict(title='YOUR TURN: free play', manual=True, guns=True, free=True,
+         units=crusher(CRUSADER, Y - 60) + crusher('ChinaTankOverlord', Y) + crusher('GLAVehicleBattleBus', Y + 60) + crusher('ChinaTankGattling', Y + 120)
+         + rebels([(80 + 20 * i, -150 + 37 * (i * 7 % 9)) for i in range(14)], 'prey'),
+         todo='press Space, then play with Shift+R and the Run Over button as you like',
+         expect=['Anything odd? Press T and write it down', 'P when you are done']),
+]
+
+
+def sweep():
+    cases = []
+    for start in range(0, len(VEHICLES), 4):
+        names = VEHICLES[start:start + 4]
+        cases.append(dict(title='Every vehicle %d of %d: %s' % (start // 4 + 1, (len(VEHICLES) + 3) // 4, ', '.join(names)),
+                          units=lanes(names), expect=['Each runs over soldiers near its own way', GOES]))
+    return cases
+
+
+def runover_lines(case):
+    lines = [f'case|{case["title"]}|{"manual" if case.get("manual") else "auto"}|{X1}|{Y}', 'order|' + case.get('order', 'runover')]
+    for key in ('delay', 'stop', 'limit'):
+        if key in case:
+            lines.append(f'{key}|{case[key]}')
+    if case.get('guns'):
+        lines.append('guns')
+    if case.get('free'):
+        lines.append('free')
+    if case.get('upgrade'):
+        lines.append('upgrade|' + case['upgrade'])
+    for unit in case['units']:
+        lines.append('|'.join(f'{field:g}' if isinstance(field, float) else str(field) for field in unit))
+    lines.append('do|' + case.get('todo', 'just watch - the Run Over order to the red circle is given for you')
+                 + (' (guns on)' if case.get('guns') else ' (guns off: only running over kills)'))
+    lines += ['expect|' + line for line in case['expect']]
+    lines.append('end')
+    return lines
+
+
 def main():
     folder = sys.argv[1]
+    suite = sys.argv[2] if len(sys.argv) > 2 else 'runover'
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, 'arena.map'), 'wb') as f:
         f.write(arena())
     lines = []
-    for scenario in SCENARIOS:
+    for scenario in (SCENARIOS if suite in ('slayer', 'all') else []):
         title, units, expect = scenario[:3]
         spot = scenario[3] if len(scenario) > 3 else SPOT
         options = scenario[4] if len(scenario) > 4 else []
@@ -214,6 +425,8 @@ def main():
             lines.append('do|just watch - the slayer order to the red circle is given for you')
         lines += ['expect|' + line for line in expect]
         lines.append('end')
+    for case in (WATCHED if suite in ('runover', 'all') else []) + (sweep() if suite in ('sweep', 'all') else []):
+        lines += runover_lines(case)
     with open(os.path.join(folder, 'cases.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
 

@@ -3446,6 +3446,35 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			disp = DESTROY_MESSAGE;
 			break;
 		}
+		// TheSuperHackers @feature Run-over move on Shift+R: the same as its button, and pressing it again cancels.
+		case GameMessage::MSG_META_RUN_OVER:
+		{
+			if (TheInGameUI->isRunOverArmed())
+			{
+				TheInGameUI->setGUICommand( nullptr );
+			}
+			else if (TheControlBar)
+			{
+				Bool anyCrusher = FALSE;
+				const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+				for (DrawableListCIt it = selected->begin(); it != selected->end() && !anyCrusher; ++it)
+				{
+					const Object *obj = (*it)->getObject();
+					anyCrusher = obj != nullptr && ControlBar::canRunOver( obj );
+				}
+				for (const CommandButton *button = TheControlBar->getCommandButtons(); anyCrusher && button; button = button->getNext())
+				{
+					if (button->getCommandType() == GUI_COMMAND_ATTACK_MOVE)
+					{
+						TheInGameUI->setGUICommand( button );
+						TheInGameUI->setRunOverArmed( TRUE );
+						break;
+					}
+				}
+			}
+			disp = DESTROY_MESSAGE;
+			break;
+		}
 #endif
 
 		case GameMessage::MSG_META_BEGIN_CAMERA_ROTATE_LEFT:

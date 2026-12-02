@@ -112,6 +112,24 @@ void FireWeaponWhenDeadBehavior::onDie( const DamageInfo *damageInfo )
 	}
 }
 
+//-------------------------------------------------------------------------------------------------
+Bool FireWeaponWhenDeadBehavior::wouldFireOnDeath( const DamageInfo *damageInfo )
+{
+	const FireWeaponWhenDeadBehaviorModuleData* d = getFireWeaponWhenDeadBehaviorModuleData();
+	Object *obj = getObject();
+	if (d->m_deathWeapon == nullptr || !isUpgradeActive() || !d->m_dieMuxData.isDieApplicable(obj, damageInfo))
+		return FALSE;
+	if (obj->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ))
+		return FALSE;
+	UpgradeMaskType activation, conflicting;
+	getUpgradeActivationMasks( activation, conflicting );
+	if (obj->getObjectCompletedUpgradeMask().testForAny( conflicting ))
+		return FALSE;
+	if (obj->getControllingPlayer() && obj->getControllingPlayer()->getCompletedUpgradeMask().testForAny( conflicting ))
+		return FALSE;
+	return TRUE;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** CRC */
 // ------------------------------------------------------------------------------------------------

@@ -507,6 +507,8 @@ public:
 	Bool isRunOverRequested() const { return m_runOverRequested; }
 	void beginRunOver();
 	Bool friend_isRunOverVictim(Object *victim) const { return isRunOverVictim(victim); }
+	ObjectID friend_getRunOverVictim() const { return m_runOverVictim; }
+	ObjectID friend_getRunOverGivenUp() const { return m_runOverGivenUp; }
 
 	// TheSuperHackers @feature Repair and Return. The unit picks whichever gets it fixed and back
 	// soonest: healing where it is, or a repair dock, repair vehicle, heal pad (infantry) or airfield

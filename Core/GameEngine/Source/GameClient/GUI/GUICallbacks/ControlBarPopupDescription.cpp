@@ -319,7 +319,7 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 					L"Drive backwards to the clicked spot. Same as holding Z while ordering a move. Press again to cancel.");
 			else if( commandButton->getCommandType() == GUI_COMMAND_RUN_OVER )
 				descrip = TheGameText->fetchOrSubstitute(commandButton->getDescriptionLabel().str(),
-					L"Move to the clicked spot, swerving on the way to run over enemy soldiers and any vehicles this unit can crush. Stop cancels it. Press again to cancel.");
+					L"Move to the clicked spot, swerving on the way to run over enemy soldiers and any vehicles this unit can crush. Same as Shift+R. Stop cancels it. Press again to cancel.");
 			else if( commandButton->getCommandType() == GUI_COMMAND_REPAIR_RETURN )
 				descrip = TheGameText->fetchOrSubstitute(commandButton->getDescriptionLabel().str(),
 					L"Get fixed the fastest way, then come back here. Heals where it stands if this unit can, otherwise goes to the nearest repair point: repair bay, repair vehicle, barracks or airfield, allies' included. Stop cancels it.");
@@ -425,7 +425,7 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 		else if( commandButton->getCommandType() == GUI_COMMAND_REVERSE_MOVE )
 			name = TheGameText->fetchOrSubstitute(commandButton->getTextLabel().str(), L"Reverse Move (Z)");
 		else if( commandButton->getCommandType() == GUI_COMMAND_RUN_OVER )
-			name = TheGameText->fetchOrSubstitute(commandButton->getTextLabel().str(), L"Run Over");
+			name = TheGameText->fetchOrSubstitute(commandButton->getTextLabel().str(), L"Run Over (Shift+R)");
 		else if( commandButton->getCommandType() == GUI_COMMAND_REPAIR_RETURN )
 			name = TheGameText->fetchOrSubstitute(commandButton->getTextLabel().str(), L"Repair and Return");
 		else if( commandButton->getCommandType() == GUI_COMMAND_EXTRA_PAGE )

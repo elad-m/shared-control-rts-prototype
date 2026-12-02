@@ -432,6 +432,7 @@ private:
 	};
 
 	KeyDownInfo m_keyDownInfos[KEY_COUNT];
+	MappableKeyType m_ownedKeyUp;	///< TheSuperHackers @feature its press started run-over targeting, so its release is ours
 
 	enum { NUM_MOUSE_BUTTONS = 3 };
 	ICoord2D m_mouseDownPosition[NUM_MOUSE_BUTTONS];

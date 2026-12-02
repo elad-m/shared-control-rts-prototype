@@ -58,6 +58,7 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/AutoHealBehavior.h"
 #include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/FireWeaponWhenDeadBehavior.h"
 #include "GameLogic/Module/HealContain.h"
 #include "GameLogic/Module/ParkingPlaceBehavior.h"
 #include "GameLogic/Module/RepairDockUpdate.h"
@@ -2774,7 +2775,7 @@ Bool AIUpdateInterface::isAllowedToRespondToAiCommands(const AICommandParms* par
 //-------------------------------------------------------------------------------------------------
 static const Real RUN_OVER_SCAN_RANGE = 110.0f;		///< how far from the unit a victim may be (a tank gun reaches about 150)
 static const Real RUN_OVER_CHASE_LIMIT = 170.0f;	///< how far one swerve may take the unit from where it left the path
-static const UnsignedInt RUN_OVER_CHASE_FRAMES = 5 * LOGICFRAMES_PER_SECOND;	///< how long one swerve may last
+static const UnsignedInt RUN_OVER_CHASE_FRAMES = 5 * LOGICFRAMES_PER_SECOND;	///< how long one swerve may last (longer for units too slow to drive the chase limit in it)
 static const Real RUN_OVER_BEHIND_SLACK = 40.0f;	///< victims may be this much farther from the destination than the unit
 static const Real RUN_OVER_DRIVE_THROUGH = 15.0f;	///< aim this far past the victim, so the unit drives over it
 
@@ -2798,7 +2799,21 @@ Bool AIUpdateInterface::isRunOverVictim(Object *victim) const
 		return FALSE;
 	if (me->getRelationship(victim) != ENEMIES)
 		return FALSE;
-	return me->canCrushOrSquish(victim);
+	if (!me->canCrushOrSquish(victim))
+		return FALSE;
+	// Not those that blow up when run over (Terrorists; Demolitions soldiers after Suicide Bomb): the blast hits the unit.
+	static const NameKeyType key_deathWeapon = NAMEKEY("FireWeaponWhenDeadBehavior");
+	DamageInfo crushed;
+	crushed.in.m_damageType = DAMAGE_CRUSH;
+	crushed.in.m_deathType = DEATH_CRUSHED;
+	crushed.in.m_sourceID = me->getID();
+	for (BehaviorModule **module = victim->getBehaviorModules(); *module; ++module)
+	{
+		if ((*module)->getModuleNameKey() == key_deathWeapon
+				&& static_cast<FireWeaponWhenDeadBehavior *>(*module)->wouldFireOnDeath(&crushed))
+			return FALSE;
+	}
+	return TRUE;
 }
 
 class PartitionFilterRunOverVictim : public PartitionFilter
@@ -2857,9 +2872,14 @@ void AIUpdateInterface::updateRunOver()
 	if (victim != nullptr)
 	{
 		const Real swerveSqr = sqr(me->getPosition()->x - m_runOverChaseStart.x) + sqr(me->getPosition()->y - m_runOverChaseStart.y);
+		// A slow unit gets as long as it needs to drive the whole chase limit, so it can reach what it swerved at.
+		UnsignedInt chaseFrames = RUN_OVER_CHASE_FRAMES;
+		const Real topSpeed = getCurLocomotor() ? getCurLocomotor()->getMaxSpeedForCondition(me->getBodyModule()->getDamageState()) : 0.0f;
+		if (topSpeed > 0.0f && RUN_OVER_CHASE_LIMIT / topSpeed > chaseFrames)
+			chaseFrames = (UnsignedInt)(RUN_OVER_CHASE_LIMIT / topSpeed);
 		if (!isRunOverVictim(victim))
 			victim = nullptr;
-		else if (swerveSqr > sqr(RUN_OVER_CHASE_LIMIT) || now - m_runOverChaseFrame > RUN_OVER_CHASE_FRAMES)
+		else if (swerveSqr > sqr(RUN_OVER_CHASE_LIMIT) || now - m_runOverChaseFrame > chaseFrames)
 		{
 			m_runOverGivenUp = victim->getID();		// too far or too slow: leave it, back to the path
 			victim = nullptr;
