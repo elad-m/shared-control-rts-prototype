@@ -1,5 +1,5 @@
 """Writes a feature test folder: arena.map (a flat, empty arena) and cases.txt (the scenarios).
-usage: make-feature-tests.py <output folder> [runover | slayer | sweep | all]
+usage: make-feature-tests.py <output folder> [repair | runover | slayer | sweep | all]
   runover (the default): the run-over scenarios a player watches, and the two to play
   slayer: the artillery slayer scenarios;  sweep: every vehicle with Run Over, unattended;  all: everything
 
@@ -402,9 +402,94 @@ def runover_lines(case):
     return lines
 
 
+# ---- repair and return ----
+
+RX = 1200                                       # where the damaged units stand and have to come back to
+WF, BACK = 'AmericaWarFactory', 'Every unit ends fixed, back on its white circle'
+TANK, RANGER = 'AmericaTankCrusader', 'AmericaInfantryRanger'
+
+
+def hurt(name, hp, via, x=RX, y=Y, then=None):
+    # via: what it must pick first - a place's label, self (heals where it is) or none (does not set off)
+    return [('mine', name, x, y, 'unit', 'hp:%d' % hp, 'via:' + via) + (('then:' + then,) if then else ())]
+
+
+def place(name, x, y=Y, label=None, owner='mine', to=None, flags=()):
+    return [(owner, name, x, y, 'place') + (tuple(to) if to else ()) + tuple(flags) + (('as:' + label,) if label else ())]
+
+
+REPAIR = [
+    dict(title='A tank goes to the War Factory and back', units=hurt(TANK, 40, WF) + place(WF, RX - 350),
+         expect=['It drives to the War Factory, gets fixed there, and drives back', BACK]),
+    dict(title='The nearer of two War Factories', units=hurt(TANK, 40, 'near') + place(WF, RX - 350, label='near') + place(WF, RX + 650, label='far'),
+         look=RX + 150, expect=['It goes to the near one', BACK]),
+    dict(title='Heavy damage: a Repair Drone beside it is too slow',
+         units=hurt(TANK, 30, WF) + place(WF, RX - 350) + place('SupW_AmericaVehicleRepairDrone', RX + 60, Y + 60, 'Repair Drone'),
+         expect=['The drone would take about a minute (6 a second); it goes to the War Factory instead', BACK]),
+    dict(title='Light damage: the Repair Drone beside it',
+         units=hurt(TANK, 90, 'Repair Drone') + place(WF, RX - 350) + place('SupW_AmericaVehicleRepairDrone', RX + 85, Y, 'Repair Drone'),
+         expect=['It stays by the drone and is fixed in about 8 s; no trip to the War Factory', BACK]),
+    dict(title='A soldier goes into the Barracks', units=hurt(RANGER, 30, 'AmericaBarracks') + place('AmericaBarracks', RX - 300),
+         expect=['He walks into the Barracks, heals, walks out and back', BACK]),
+    dict(title='A soldier with an Ambulance beside him',
+         units=hurt(RANGER, 30, 'Ambulance') + place('AmericaBarracks', RX - 350) + place('AmericaVehicleMedic', RX + 60, Y + 50, 'Ambulance'),
+         expect=['The Ambulance heals him faster than the walk to the Barracks: he stays by it', BACK]),
+    dict(title='A helicopter lands at the Airfield', units=hurt('AmericaVehicleComanche', 40, 'AmericaAirfield') + place('AmericaAirfield', RX - 450),
+         expect=['The Comanche flies to the Airfield, lands beside it, is fixed, and flies back', BACK]),
+    dict(title='A Dozer heals itself', units=hurt('AmericaVehicleDozer', 50, 'self'),
+         expect=['Nothing to drive to: it stays and heals itself (about 25 s)', 'It ends fixed where it stood']),
+    dict(title='Junk Repair, Arms Dealer far away: heal in place', myupgrade='Upgrade_GLAJunkRepair',
+         units=hurt('GLAVehicleTechnicalChassisOne', 85, 'self') + place('GLAArmsDealer', RX - 950),
+         expect=['A little damage heals itself faster than the long drive: it stays', 'It ends fixed where it stood']),
+    dict(title='Junk Repair, Arms Dealer near: drive there', myupgrade='Upgrade_GLAJunkRepair',
+         units=hurt('GLAVehicleTechnicalChassisOne', 20, 'GLAArmsDealer') + place('GLAArmsDealer', RX - 300),
+         expect=['Heavy damage would take over a minute to heal itself: it drives to the Arms Dealer', BACK]),
+    dict(title="An ally's War Factory", units=hurt(TANK, 40, WF) + place(WF, RX - 350, owner='ally'),
+         expect=["It uses the ally's War Factory (marked ally)", BACK]),
+    dict(title='Nothing can fix it', units=hurt(TANK, 40, 'none'),
+         expect=['No repair point, no healer, no self repair: it does not move']),
+    dict(title='Not damaged', units=hurt(TANK, 100, 'none') + place(WF, RX - 350),
+         expect=['Nothing to fix: it does not move']),
+    dict(title='Three tanks, one War Factory',
+         units=hurt(TANK, 40, WF, y=Y - 70) + hurt(TANK, 40, WF) + hurt(TANK, 40, WF, y=Y + 70) + place(WF, RX - 350),
+         expect=['All three are fixed there, one after another', 'Each goes back to its own white circle']),
+    dict(title='The War Factory is destroyed on the way', destroy=4,
+         units=hurt(TANK, 40, 'near', then='far') + place(WF, RX - 350, label='near', flags=('doomed',)) + place(WF, RX + 650, label='far'),
+         look=RX + 150, expect=['After 4 s the near War Factory is destroyed', 'It turns to the far one, is fixed there, and comes back', BACK]),
+    dict(title='A Repair Drone that drives off',
+         units=hurt(TANK, 80, 'Repair Drone') + place('SupW_AmericaVehicleRepairDrone', RX + 70, Y, 'Repair Drone', to=(RX + 350, Y + 200)),
+         look=RX + 150, expect=['The drone drives off; the tank keeps close to it until fixed', BACK]),
+    dict(title='Stop on the way', stop=3, units=hurt(TANK, 40, WF) + place(WF, RX - 350),
+         expect=['After 3 s, on its way to the War Factory, it is given Stop', 'It stops at once and does not go on, or back']),
+    dict(title='YOUR TURN: the button', manual=True,
+         units=hurt(TANK, 40, WF, y=Y - 120) + hurt(RANGER, 30, 'AmericaBarracks', y=Y - 40)
+         + hurt('AmericaVehicleComanche', 40, 'AmericaAirfield', y=Y + 40) + hurt('AmericaVehicleDozer', 50, 'self', y=Y + 120)
+         + place(WF, RX - 400, Y - 250) + place('AmericaBarracks', RX - 350, Y + 30) + place('AmericaAirfield', RX - 500, Y + 300),
+         look=RX - 200, todo='press Space, select all four, press the Repair and Return button',
+         expect=['Each picks its own way: tank to the War Factory, Ranger into the Barracks, Comanche to the Airfield, Dozer heals itself',
+                 'Each comes back to its white circle',
+                 'Replay (R), press the button, then give them a move order: they forget the repair and just move']),
+]
+
+
+def repair_lines(case):
+    lines = [f'case|{case["title"]}|{"manual" if case.get("manual") else "auto"}|{case.get("look", RX - 150)}|{Y}', 'order|repair']
+    for key in ('stop', 'limit', 'destroy'):
+        if key in case:
+            lines.append(f'{key}|{case[key]}')
+    if case.get('myupgrade'):
+        lines.append('myupgrade|' + case['myupgrade'])
+    for unit in case['units']:
+        lines.append('|'.join(f'{field:g}' if isinstance(field, float) else str(field) for field in unit))
+    lines.append('do|' + case.get('todo', 'just watch - Repair and Return is given for you'))
+    lines += ['expect|' + line for line in case['expect']]
+    lines.append('end')
+    return lines
+
+
 def main():
     folder = sys.argv[1]
-    suite = sys.argv[2] if len(sys.argv) > 2 else 'runover'
+    suite = sys.argv[2] if len(sys.argv) > 2 else 'repair'
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, 'arena.map'), 'wb') as f:
         f.write(arena())
@@ -427,6 +512,8 @@ def main():
         lines.append('end')
     for case in (WATCHED if suite in ('runover', 'all') else []) + (sweep() if suite in ('sweep', 'all') else []):
         lines += runover_lines(case)
+    for case in (REPAIR if suite in ('repair', 'all') else []):
+        lines += repair_lines(case)
     with open(os.path.join(folder, 'cases.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
 

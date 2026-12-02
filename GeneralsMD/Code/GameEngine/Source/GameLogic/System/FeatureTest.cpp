@@ -83,7 +83,8 @@ namespace
 		std::string role;
 		Bool moves;					// enemies: drive off to moveX, moveY when the case starts. mine: its own destination
 		Real moveX, moveY;
-		std::vector<std::string> flags;	// awake: fights back. inside: into the building spawned last. deploy: sets up first
+		std::vector<std::string> flags;	// awake: fights back. inside: into the building spawned last. deploy: sets up first.
+		// hp:N starts at N% health. as:NAME labels it. via:X / then:Y the repair it must pick first / later. doomed: destroyed on cue
 	};
 
 	struct Case
@@ -102,6 +103,8 @@ namespace
 		Bool guns;					// run over: my units may shoot; otherwise only running over kills
 		Bool free;					// run over: played freely, so where my units end up is not judged
 		std::string enemyUpgrade;	// an upgrade the enemy has in this case
+		std::string mineUpgrade;	// an upgrade I have in this case
+		Real destroyAfter;	// repair: seconds after the order that the doomed are destroyed, -1 for never
 	};
 
 	struct Track
@@ -148,6 +151,24 @@ namespace
 		Int arrivedAfter;				// mine: frames after the order, -1 until there
 		Coord3D stopPos;
 		Real afterStop;					// mine: how far it went after Stop
+		// Repair and Return.
+		Bool doomed;						// destroyed on cue
+		std::string via, then;	// mine: the repair it has to pick first, and later
+		Real hpStart;						// mine: health % at the start
+		Int firstMode;					// mine: the first repair it picked, 0 if none
+		std::string firstPlace;
+		std::string plan;				// mine: every repair it picked, in order
+		Int lastMode;
+		ObjectID lastPlace;
+		Int healedAfter;				// mine: frames after the order until full health, -1 if never
+		Int backAfter;					// mine: frames after the order until back home, fixed, -1 if never
+		Real maxAway;						// mine: furthest from home
+		Real endHome;						// mine: from home, now
+		UnsignedInt homeFrame;		// mine: when it set off home
+		Coord3D homeFrom;
+		std::string homeEnd;		// mine: how the trip home ended
+		std::string homeStates;	// mine: the AI states it went through on the way home
+		Int lastState;
 	};
 
 	std::string s_directory;
@@ -180,6 +201,23 @@ namespace
 	Bool s_stopped = FALSE;
 	UnsignedInt s_orderAt = 0;
 	UnsignedInt s_orderFrame = 0;
+
+	Bool isRepairCase()
+	{
+		return s_cases[s_current].order == "repair";
+	}
+
+	Bool s_destroyed = FALSE;
+
+	// The value of a flag like hp:40, or empty.
+	std::string flagValue(const std::vector<std::string> &flags, const char *name)
+	{
+		const std::string prefix = std::string(name) + ":";
+		for (size_t i = 0; i < flags.size(); ++i)
+			if (flags[i].compare(0, prefix.size(), prefix) == 0)
+				return flags[i].substr(prefix.size());
+		return std::string();
+	}
 
 	Bool isRunOverCase()
 	{
@@ -273,6 +311,8 @@ namespace
 				current.guns = FALSE;
 				current.free = FALSE;
 				current.enemyUpgrade.clear();
+				current.mineUpgrade.clear();
+				current.destroyAfter = -1.0f;
 			}
 			else if ((key == "mine" || key == "enemy" || key == "ally") && fields.size() >= 5)
 			{
@@ -312,6 +352,10 @@ namespace
 				current.free = TRUE;
 			else if (key == "upgrade" && fields.size() >= 2)
 				current.enemyUpgrade = fields[1];
+			else if (key == "myupgrade" && fields.size() >= 2)
+				current.mineUpgrade = fields[1];
+			else if (key == "destroy" && fields.size() >= 2)
+				current.destroyAfter = (Real)atof(fields[1].c_str());
 			else if (key == "fog")
 				current.fog = TRUE;
 			else if (key == "do" && fields.size() >= 2)
@@ -373,29 +417,31 @@ namespace
 		return weapon ? weapon->getAttackRange(obj) + obj->getGeometryInfo().getBoundingCircleRadius() + 25.0f : 0.0f;
 	}
 
-	// The enemy has only the upgrade this case asks for.
-	void setEnemyUpgrade(const std::string &name)
+	// A side has only the upgrade this case asks for; given is the one it got last time.
+	void setUpgrade(Player *player, const UpgradeTemplate *&given, const std::string &name)
 	{
-		static const UpgradeTemplate *s_given = nullptr;
-		Player *enemy = enemyPlayer();
-		if (enemy == nullptr)
+		if (player == nullptr)
 			return;
-		if (s_given != nullptr)
-			enemy->removeUpgrade(s_given);
-		s_given = nullptr;
+		if (given != nullptr)
+			player->removeUpgrade(given);
+		given = nullptr;
 		if (name.empty())
 			return;
-		s_given = TheUpgradeCenter->findUpgrade(name.c_str());
-		if (s_given == nullptr)
+		given = TheUpgradeCenter->findUpgrade(name.c_str());
+		if (given == nullptr)
 			s_error = "no upgrade " + name;
 		else
-			enemy->addUpgrade(s_given, UPGRADE_STATUS_COMPLETE);
+			player->addUpgrade(given, UPGRADE_STATUS_COMPLETE);
 	}
 
 	void spawnCase()
 	{
 		const Case &test = s_cases[s_current];
-		setEnemyUpgrade(test.enemyUpgrade);
+		static const UpgradeTemplate *s_enemyGiven = nullptr;
+		static const UpgradeTemplate *s_mineGiven = nullptr;
+		setUpgrade(enemyPlayer(), s_enemyGiven, test.enemyUpgrade);
+		setUpgrade(ThePlayerList->getLocalPlayer(), s_mineGiven, test.mineUpgrade);
+		s_destroyed = FALSE;
 		const Int me = ThePlayerList->getLocalPlayer()->getPlayerIndex();
 		if (test.fog && s_revealed)
 			ThePartitionManager->undoRevealMapForPlayerPermanently(me);
@@ -427,8 +473,8 @@ namespace
 			{
 				// Survive, so that every case gets to its end.
 				obj->getBodyModule()->setIndestructible(TRUE);
-				// Run over: hold fire, so that whoever dies was run over.
-				if (isRunOverCase() && !test.guns)
+				// Run over: hold fire, so that whoever dies was run over. Repair: nobody to shoot at anyway.
+				if ((isRunOverCase() || isRepairCase()) && !test.guns)
 					obj->setStatus(MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_NO_ATTACK));
 			}
 			else if (obj->getAI() && !hasFlag(spawn, "awake"))
@@ -436,6 +482,9 @@ namespace
 				// The enemy stands there: the case is about what my units do.
 				obj->getAI()->setAttitude(ATTITUDE_SLEEP);
 			}
+			const std::string hp = flagValue(spawn.flags, "hp");
+			if (!hp.empty())
+				obj->getBodyModule()->setInitialHealth(atoi(hp.c_str()));
 			if (obj->isKindOf(KINDOF_STRUCTURE))
 				lastBuilding = obj;
 			else if (hasFlag(spawn, "inside") && lastBuilding && lastBuilding->getContain())
@@ -459,8 +508,19 @@ namespace
 			track.firedAt = track.deadAtProgress = -1.0f;
 			track.deadAfter = -1;
 			track.deadReturning = FALSE;
-			track.label = spawn.name;
-			track.helper = spawn.role == "helper";
+			track.label = flagValue(spawn.flags, "as").empty() ? spawn.name : flagValue(spawn.flags, "as");
+			track.helper = spawn.role == "helper" || spawn.role == "place";
+			track.doomed = hasFlag(spawn, "doomed");
+			track.via = flagValue(spawn.flags, "via");
+			track.then = flagValue(spawn.flags, "then");
+			track.hpStart = 100.0f * obj->getBodyModule()->getHealth() / max(1.0f, obj->getBodyModule()->getMaxHealth());
+			track.firstMode = track.lastMode = 0;
+			track.lastPlace = INVALID_ID;
+			track.healedAfter = track.backAfter = -1;
+			track.maxAway = track.endHome = 0.0f;
+			track.homeFrame = 0;
+			track.lastState = -1;
+			track.homeFrom = pos;
 			track.to = test.spot;
 			if (spawn.mine && spawn.moves)
 				track.to.set(spawn.moveX, spawn.moveY, 0.0f);
@@ -577,6 +637,21 @@ namespace
 			to.set(spawn.moveX, spawn.moveY, TheTerrainLogic->getGroundHeight(spawn.moveX, spawn.moveY));
 			obj->getAI()->aiMoveToPositionEvenIfSleeping(&to, CMD_FROM_SCRIPT);
 		}
+		// My places that move (a repair vehicle driving off) go when the case starts.
+		size_t place = 0;
+		for (size_t i = 0; i < test.spawns.size(); ++i)
+		{
+			const Spawn &spawn = test.spawns[i];
+			if (!spawn.mine || place >= s_mine.size())
+				continue;
+			const Track &track = s_mine[place++];
+			Object *obj = TheGameLogic->findObjectByID(track.id);
+			if (!track.helper || !spawn.moves || obj == nullptr || obj->getAI() == nullptr)
+				continue;
+			Coord3D to;
+			to.set(spawn.moveX, spawn.moveY, TheTerrainLogic->getGroundHeight(spawn.moveX, spawn.moveY));
+			obj->getAI()->aiMoveToPosition(&to, CMD_FROM_AI);
+		}
 		// Units that have to set up first (Nuke Cannon) fire at the ground off to the side until the order.
 		size_t mine = 0;
 		for (size_t i = 0; i < test.spawns.size(); ++i)
@@ -606,6 +681,14 @@ namespace
 	void giveOrder()
 	{
 		const std::string &kind = s_cases[s_current].order;
+		if (kind == "repair")
+		{
+			selectMine(-1);
+			TheMessageStream->appendMessage(GameMessage::MSG_DO_REPAIR_RETURN);
+			s_ordered = TRUE;
+			s_orderFrame = TheGameLogic->getFrame();
+			return;
+		}
 		const GameMessage::Type type = kind == "runover" ? GameMessage::MSG_DO_RUN_OVER
 			: (kind == "move" ? GameMessage::MSG_DO_MOVETO : GameMessage::MSG_DO_ARTILLERY_SLAYER);
 		std::set<Int> done;
@@ -707,8 +790,115 @@ namespace
 		}
 	}
 
+	std::string labelOf(ObjectID id)
+	{
+		for (size_t i = 0; i < s_mine.size(); ++i)
+			if (s_mine[i].id == id)
+				return s_mine[i].label;
+		for (size_t i = 0; i < s_enemies.size(); ++i)
+			if (s_enemies[i].id == id)
+				return s_enemies[i].label;
+		const Object *obj = TheGameLogic->findObjectByID(id);
+		return obj ? obj->getTemplate()->getName().str() : "something gone";
+	}
+
+	// Numbers as in AIUpdate's RepairReturnMode.
+	const char *repairModeName(Int mode)
+	{
+		switch (mode)
+		{
+			case 1: return "heals where it is";
+			case 2: return "repair point";
+			case 3: return "barracks";
+			case 4: return "airfield";
+			case 5: return "repair vehicle";
+			case 6: return "home";
+			default: return "nothing";
+		}
+	}
+
+	Real healthPercent(const Object *obj)
+	{
+		const BodyModuleInterface *body = obj->getBodyModule();
+		return 100.0f * body->getHealth() / max(1.0f, body->getMaxHealth());
+	}
+
+	void measureRepair()
+	{
+		const UnsignedInt now = TheGameLogic->getFrame();
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			Track &track = s_mine[i];
+			const Object *obj = TheGameLogic->findObjectByID(track.id);
+			if (obj == nullptr || track.helper || obj->getAI() == nullptr)
+				continue;
+			const Coord3D &pos = *obj->getPosition();
+			track.endHome = flatDistance(pos, track.home);
+			track.maxAway = max(track.maxAway, track.endHome);
+			if (s_stopped)
+				track.afterStop = max(track.afterStop, flatDistance(pos, track.stopPos));
+			if (!s_ordered)
+				continue;
+			if (track.healedAfter < 0 && healthPercent(obj) >= 99.9f)
+				track.healedAfter = (Int)(now - s_orderFrame);
+			const Int mode = obj->getAI()->friend_getRepairMode();
+			const ObjectID place = obj->getAI()->friend_getRepairPlace();
+			if (mode != 0 && (mode != track.lastMode || place != track.lastPlace))
+			{
+				const std::string where = mode == 1 ? std::string("self") : (place != INVALID_ID ? labelOf(place) : std::string("home"));
+				if (track.firstMode == 0)
+				{
+					track.firstMode = mode;
+					track.firstPlace = where;
+				}
+				track.plan += std::string(track.plan.empty() ? "" : ", then ") + repairModeName(mode) + (mode == 1 || mode == 6 ? std::string() : " " + where);
+			}
+			if (mode == 6 && track.lastMode != 6)
+			{
+				track.homeFrame = now;
+				track.homeFrom = pos;
+			}
+			if (mode == 6 && (Int)obj->getAI()->getCurrentStateID() != track.lastState)
+			{
+				track.lastState = (Int)obj->getAI()->getCurrentStateID();
+				track.homeStates += " " + number((Real)track.lastState) + "@" + number((now - track.homeFrame) / (Real)LOGICFRAMES_PER_SECOND) + "s/" + number(flatDistance(pos, track.homeFrom));
+			}
+			if (mode != 6 && track.lastMode == 6 && track.homeEnd.empty())
+				track.homeEnd = "the trip home ended after " + number((now - track.homeFrame) / (Real)LOGICFRAMES_PER_SECOND) + " s" + ", " + number(flatDistance(pos, track.homeFrom))
+					+ " from where it set off, in AI state " + number((Real)obj->getAI()->getCurrentStateID()) + (obj->getAI()->isMoving() ? ", moving" : ", not moving")
+					+ (obj->getContainedBy() ? ", inside" : "") + "; states" + track.homeStates;
+			track.lastMode = mode;
+			track.lastPlace = place;
+			if (track.healedAfter >= 0 && track.backAfter < 0 && mode == 0 && track.endHome <= HOME_TOLERANCE)
+				track.backAfter = (Int)(now - s_orderFrame);
+		}
+	}
+
+	// Repair: the places marked doomed go, on cue.
+	void destroyDoomed()
+	{
+		for (int side = 0; side < 2; ++side)
+		{
+			std::vector<Track> &tracks = side == 0 ? s_mine : s_enemies;
+			for (size_t i = 0; i < tracks.size(); ++i)
+			{
+				Object *obj = TheGameLogic->findObjectByID(tracks[i].id);
+				if (!tracks[i].doomed || obj == nullptr)
+					continue;
+				obj->getBodyModule()->setIndestructible(FALSE);
+				obj->kill();
+			}
+		}
+		s_destroyed = TRUE;
+	}
+
 	void measure()
 	{
+		if (isRepairCase())
+		{
+			measureRepair();
+			return;
+		}
 		if (isRunOverCase())
 		{
 			measureRunOver();
@@ -845,6 +1035,66 @@ namespace
 		}
 	}
 
+	void judgeRepair()
+	{
+		const Case &test = s_cases[s_current];
+		Int together = 0;
+		for (size_t i = 0; i < s_mine.size(); ++i)
+			if (!s_mine[i].helper)
+				++together;
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			const Track &track = s_mine[i];
+			if (track.helper)
+				continue;
+			const std::string who = number((Real)(i + 1)) + " " + track.label + ": ";
+			const Object *obj = TheGameLogic->findObjectByID(track.id);
+			if (obj == nullptr)
+			{
+				check(FALSE, who + "is gone");
+				continue;
+			}
+			const Real hp = healthPercent(obj);
+			const Int modeNow = obj->getAI() ? obj->getAI()->friend_getRepairMode() : 0;
+			if (track.via == "none" || track.via.empty())
+			{
+				check(track.firstMode == 0, who + (track.firstMode == 0 ? std::string("did not set off to get fixed") : "picked " + track.plan));
+				check(track.maxAway <= STOP_TOLERANCE, who + "stayed where it was (moved " + number(track.maxAway) + ")");
+				continue;
+			}
+			check(track.firstPlace == track.via, who + "picked first: " + (track.firstMode ? track.firstPlace : std::string("nothing"))
+				+ (track.firstPlace == track.via ? std::string() : " (should be " + track.via + ")"));
+			if (!track.then.empty())
+				check(track.plan.find(track.then) != std::string::npos, who + "then picked " + track.then);
+			if (test.stopAfter >= 0.0f)
+			{
+				check(s_stopped, who + "was given Stop");
+				check(track.afterStop <= ROLL_AFTER_STOP, who + "went " + number(track.afterStop) + " after Stop");
+				check(modeNow == 0, who + "gave up Repair and Return after Stop");
+				continue;
+			}
+			check(track.healedAfter >= 0, who + (track.healedAfter >= 0 ? "fully fixed after " + seconds(track.healedAfter)
+				: "not fully fixed: " + number(hp) + "%"));
+			if (track.via == "self")
+				check(track.maxAway <= STOP_TOLERANCE, who + "healed where it stood (moved " + number(track.maxAway) + ")");
+			else
+			{
+				const Real tolerance = HOME_TOLERANCE + 30.0f * (together - 1);
+				check(track.endHome <= tolerance, who + (track.backAfter >= 0 ? "back where it started after " + seconds(track.backAfter)
+					: "ended " + number(track.endHome) + " from where it started"));
+				if (test.limit > 0.0f && track.backAfter >= 0)
+					check(track.backAfter <= test.limit * LOGICFRAMES_PER_SECOND, who + "took " + seconds(track.backAfter)
+						+ ", at most " + number(test.limit) + " s allowed");
+			}
+			check(modeNow == 0, who + "Repair and Return has finished");
+		}
+		for (size_t i = 0; i < s_mine.size(); ++i)
+			if (!s_mine[i].helper)
+				s_verdict.push_back("note  " + number((Real)(i + 1)) + " " + s_mine[i].label + ": started at " + number(s_mine[i].hpStart)
+					+ "%; " + (s_mine[i].plan.empty() ? std::string("picked nothing") : s_mine[i].plan) + "; furthest " + number(s_mine[i].maxAway) + " from where it started"
+					+ (s_mine[i].homeEnd.empty() ? std::string() : "; " + s_mine[i].homeEnd));
+	}
+
 	void judge(Bool timedOut)
 	{
 		s_verdict.clear();
@@ -853,6 +1103,11 @@ namespace
 			check(FALSE, s_error);
 		if (timedOut)
 			check(FALSE, "not finished after " + number(TIMEOUT_FRAMES / (Real)LOGICFRAMES_PER_SECOND) + " s");
+		if (isRepairCase())
+		{
+			judgeRepair();
+			return;
+		}
 		if (isRunOverCase())
 		{
 			judgeRunOver();
@@ -1163,12 +1418,20 @@ void FeatureTest::updateLogic()
 			if (s_ordered && !s_stopped && s_cases[s_current].stopAfter >= 0.0f
 				&& now >= s_orderFrame + REAL_TO_INT(s_cases[s_current].stopAfter * LOGICFRAMES_PER_SECOND))
 				giveStop();
+			if (s_ordered && !s_destroyed && s_cases[s_current].destroyAfter >= 0.0f
+				&& now >= s_orderFrame + REAL_TO_INT(s_cases[s_current].destroyAfter * LOGICFRAMES_PER_SECOND))
+				destroyDoomed();
 			measure();
 			Bool quiet = !s_wantOrder || s_ordered;
+			if (isRepairCase() && s_cases[s_current].destroyAfter >= 0.0f && !s_destroyed && s_ordered)
+				quiet = FALSE;
 			for (size_t i = 0; i < s_mine.size(); ++i)
 			{
 				Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
 				if (obj && !s_mine[i].helper && obj->getAI() && (!obj->getAI()->isIdle() || obj->getAI()->isMoving()))
+					quiet = FALSE;
+				// Healing where it stands looks idle.
+				if (obj && !s_mine[i].helper && obj->getAI() && isRepairCase() && obj->getAI()->friend_getRepairMode() != 0)
 					quiet = FALSE;
 			}
 			if (!quiet)
@@ -1382,7 +1645,18 @@ void FeatureTest::draw()
 			}
 			text.push_back(std::make_pair("Automatic check: " + std::string(s_passed ? "PASS" : "FAIL") + ", " + number((Real)good) + " things OK", s_passed ? green : red));
 		}
-		if (s_phase >= PHASE_SETTLE && isRunOverCase())
+		if (s_phase >= PHASE_SETTLE && isRepairCase())
+		{
+			for (size_t i = 0; i < s_mine.size(); ++i)
+			{
+				const Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
+				if (s_mine[i].helper || obj == nullptr || obj->getAI() == nullptr)
+					continue;
+				text.push_back(std::make_pair(number((Real)(i + 1)) + " " + s_mine[i].label + ": health " + number(healthPercent(obj)) + "%, "
+					+ repairModeName(obj->getAI()->friend_getRepairMode()) + ", " + number(s_mine[i].endHome) + " from where it started", unitColor(i)));
+			}
+		}
+		else if (s_phase >= PHASE_SETTLE && isRunOverCase())
 		{
 			for (size_t i = 0; i < s_mine.size(); ++i)
 			{
@@ -1410,7 +1684,29 @@ void FeatureTest::draw()
 			keys = "[P] pass   [F] fail (then write why)   [R] replay   [N] next   [T] note";
 		text.push_back(std::make_pair(std::string(keys) + (s_fast ? "   [Tab] normal speed - FAST x4" : "   [Tab] fast x4"), yellow));
 
-		if (s_phase >= PHASE_SETTLE && isRunOverCase())
+		if (s_phase >= PHASE_SETTLE && isRepairCase())
+		{
+			for (size_t i = 0; i < s_mine.size(); ++i)
+			{
+				const Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
+				if (obj == nullptr)
+					continue;
+				if (s_mine[i].helper)
+				{
+					drawLabel(20 + (Int)i, *obj->getPosition(), 40.0f, s_mine[i].label, green);
+					continue;
+				}
+				drawCircle(s_mine[i].home, 18.0f, white);
+				drawLabel((Int)i, *obj->getPosition(), 25.0f, number((Real)(i + 1)), unitColor(i));
+			}
+			for (size_t i = 0; i < s_enemies.size() && i < 16; ++i)
+			{
+				const Object *obj = TheGameLogic->findObjectByID(s_enemies[i].id);
+				if (obj && !obj->isEffectivelyDead())
+					drawLabel(40 + (Int)i, *obj->getPosition(), 40.0f, s_enemies[i].label + (s_enemies[i].role == "place" ? " (ally)" : ""), green);
+			}
+		}
+		else if (s_phase >= PHASE_SETTLE && isRunOverCase())
 		{
 			for (size_t i = 0; i < s_mine.size(); ++i)
 			{

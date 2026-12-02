@@ -514,6 +514,8 @@ public:
 	// soonest: healing where it is, or a repair dock, repair vehicle, heal pad (infantry) or airfield
 	// (helicopters). Once fixed it goes back to where the order was given. A player order cancels it.
 	void startRepairReturn();
+	Int friend_getRepairMode() const { return m_repairMode; }	///< for the feature tests
+	ObjectID friend_getRepairPlace() const { return m_repairPlace; }
 	static Bool canRepairReturn(const Object *obj);	///< the unit gets the Repair and Return button
 	void friend_endingMove();
 

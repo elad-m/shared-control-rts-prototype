@@ -3181,6 +3181,10 @@ void AIUpdateInterface::updateRepairReturn()
 		}
 		if (me->getContainedBy() != nullptr)
 			return;		// still walking out of the barracks
+		// The dock or barracks is still letting it out. An AI move given now would only be a temporary
+		// state over the exit path, and the unit would end at the door.
+		if ((m_repairMode == REPAIR_DOCK || m_repairMode == REPAIR_HEAL_PAD) && !isIdle())
+			return;
 		m_repairMode = REPAIR_HOME;
 		m_repairPlace = INVALID_ID;
 		const Coord3D home = m_repairHome;
