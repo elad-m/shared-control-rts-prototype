@@ -8,6 +8,18 @@ title shows which one is running. Downloads:
 Setup guides: [SHOCKWAVE.md](SHOCKWAVE.md), [ESCALATED.md](ESCALATED.md),
 [SHARED_CONTROL.md](SHARED_CONTROL.md).
 
+## 0.9.1
+
+- **Shift+R** starts Run Over, like its button; pressing it again cancels.
+  Plain R stays the command bar key it always was.
+- **Run Over** no longer swerves at enemies that blow up when run over
+  (Terrorists, and Demolitions soldiers after Suicide Bomb).
+- **Run Over**: slow heavy tanks (the Overlord) no longer give up just short
+  of heroes; a swerve lasts long enough for the tank to drive over them.
+- **Repair and Return**: units fixed at a War Factory, Arms Dealer or
+  Barracks now drive back home. Before, they stopped at the door.
+- The window title reads **Shared Control 0.9.1**.
+
 ## 0.9.0
 
 - **Run Over** button on ground vehicles that can crush, dozers and supply
