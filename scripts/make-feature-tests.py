@@ -1,5 +1,5 @@
 """Writes a feature test folder: arena.map (a flat, empty arena) and cases.txt (the scenarios).
-usage: make-feature-tests.py <output folder> [repair | runover | slayer | sweep | all]
+usage: make-feature-tests.py <output folder> [reverse | repair | runover | slayer | sweep | all]
   runover (the default): the run-over scenarios a player watches, and the two to play
   slayer: the artillery slayer scenarios;  sweep: every vehicle with Run Over, unattended;  all: everything
 
@@ -487,9 +487,67 @@ def repair_lines(case):
     return lines
 
 
+# ---- reverse move ----
+
+VX = 1200                                       # where the units start, facing east (right)
+HUMVEE = 'AmericaVehicleHumvee'
+BACKS = 'It drives there rear first the whole way, and stops on the red circle'
+
+
+def reverser(name, x=VX, y=Y, to=None, flags=()):
+    return [('mine', name, x, y, 'crusher') + tuple(to) + tuple(flags)]
+
+
+REVERSE = [
+    dict(title='Straight back', units=reverser(TANK, to=(VX - 300, Y)), expect=[BACKS]),
+    dict(title='Behind it, off to one side', units=reverser(TANK, to=(VX - 250, Y + 200)),
+         expect=['It swings its rear round towards the circle and backs there', BACKS]),
+    dict(title='Beside it', units=reverser(TANK, to=(VX, Y + 300)),
+         expect=['It turns so its rear points at the circle, then backs there']),
+    dict(title='In front of it', units=reverser(TANK, to=(VX + 300, Y)),
+         expect=['It turns round on the spot, then backs to the circle - it never drives there nose first']),
+    dict(title='A wheeled vehicle, straight back', units=reverser(HUMVEE, to=(VX - 300, Y)), expect=[BACKS]),
+    dict(title='A wheeled vehicle, in front of it', units=reverser(HUMVEE, to=(VX + 300, Y)),
+         expect=['A Humvee cannot turn on the spot: it backs round in a curve until its rear points at the circle', BACKS]),
+    dict(title='Three tanks together',
+         units=reverser(TANK, y=Y - 70, to=(VX - 300, Y)) + reverser(TANK, to=(VX - 300, Y)) + reverser(TANK, y=Y + 70, to=(VX - 300, Y)),
+         expect=['All three back up and gather round the red circle', 'None of them turns round to drive nose first']),
+    dict(title='A tank and a soldier together',
+         units=reverser(TANK, y=Y - 40, to=(VX - 300, Y)) + reverser(RANGER, y=Y + 40, to=(VX - 300, Y), flags=('faces:front',)),
+         expect=['The tank backs up', 'The Ranger just walks there facing forwards (soldiers do not reverse)']),
+    dict(title='A building in the way', units=reverser(TANK, to=(VX - 550, Y)) + [('mine', WF, VX - 270, Y, 'helper')],
+         look=VX - 270, expect=['It backs round the War Factory, rear first the whole way', 'It stops on the red circle beyond it']),
+    dict(title='A long way back', units=reverser(TANK, to=(VX - 750, Y)), look=VX - 375,
+         expect=['It backs the whole 750, however far it is', 'It stops on the red circle']),
+    dict(title='Then an ordinary move', back=True, units=reverser(TANK, to=(VX - 300, Y)),
+         expect=['It backs to the red circle', 'Then it is sent back to the white circle with a plain move: it turns round and drives there nose first']),
+    dict(title='Stop on the way', stop=2, units=reverser(TANK, to=(VX - 400, Y)),
+         expect=['After 2 s it is given Stop, and stops at once, short of the circle']),
+    dict(title='YOUR TURN: Z and the button', manual=True,
+         units=reverser(TANK, y=Y - 80, to=(VX - 300, Y)) + reverser(TANK, to=(VX - 300, Y)) + reverser(HUMVEE, y=Y + 80, to=(VX - 300, Y)),
+         todo='press Space, select all three, hold Z and right-click behind them; then try the Reverse Move button',
+         expect=['While Z is held the cursor shows the two-arrow reverse cursor', 'They back to where you clicked',
+                 'With the button, then a click: the same', 'A right-click without Z afterwards: an ordinary move, nose first']),
+]
+
+
+def reverse_lines(case):
+    lines = [f'case|{case["title"]}|{"manual" if case.get("manual") else "auto"}|{case.get("look", VX - 150)}|{Y}', 'order|reverse']
+    if 'stop' in case:
+        lines.append(f'stop|{case["stop"]}')
+    if case.get('back'):
+        lines.append('back')
+    for unit in case['units']:
+        lines.append('|'.join(f'{field:g}' if isinstance(field, float) else str(field) for field in unit))
+    lines.append('do|' + case.get('todo', 'just watch - the Reverse Move order to the red circle is given for you'))
+    lines += ['expect|' + line for line in case['expect']]
+    lines.append('end')
+    return lines
+
+
 def main():
     folder = sys.argv[1]
-    suite = sys.argv[2] if len(sys.argv) > 2 else 'repair'
+    suite = sys.argv[2] if len(sys.argv) > 2 else 'reverse'
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, 'arena.map'), 'wb') as f:
         f.write(arena())
@@ -514,6 +572,8 @@ def main():
         lines += runover_lines(case)
     for case in (REPAIR if suite in ('repair', 'all') else []):
         lines += repair_lines(case)
+    for case in (REVERSE if suite in ('reverse', 'all') else []):
+        lines += reverse_lines(case)
     with open(os.path.join(folder, 'cases.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
 

@@ -37,6 +37,7 @@
 #include "GameClient/KeyDefs.h"
 #include "GameClient/View.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/AIPathfind.h"
 #include "GameLogic/AIStateMachine.h"
 #include "GameLogic/Damage.h"
 #include "GameLogic/Module/ContainModule.h"
@@ -105,6 +106,7 @@ namespace
 		std::string enemyUpgrade;	// an upgrade the enemy has in this case
 		std::string mineUpgrade;	// an upgrade I have in this case
 		Real destroyAfter;	// repair: seconds after the order that the doomed are destroyed, -1 for never
+		Bool back;					// reverse: when done, a plain move back to where each unit started
 	};
 
 	struct Track
@@ -169,6 +171,10 @@ namespace
 		std::string homeEnd;		// mine: how the trip home ended
 		std::string homeStates;	// mine: the AI states it went through on the way home
 		Int lastState;
+		// Reverse move: frames moving with the rear ahead, and nose ahead; [0] the order, [1] the plain move back.
+		Int backFrames[2];
+		Int noseFrames[2];
+		Bool facesFront;				// mine: this one is expected to go nose first (soldiers)
 	};
 
 	std::string s_directory;
@@ -201,6 +207,12 @@ namespace
 	Bool s_stopped = FALSE;
 	UnsignedInt s_orderAt = 0;
 	UnsignedInt s_orderFrame = 0;
+	Bool s_backGiven = FALSE;				// reverse: the plain move back has been given
+
+	Bool isReverseCase()
+	{
+		return s_cases[s_current].order == "reverse";
+	}
 
 	Bool isRepairCase()
 	{
@@ -221,7 +233,7 @@ namespace
 
 	Bool isRunOverCase()
 	{
-		return s_cases[s_current].order == "runover" || s_cases[s_current].order == "move";
+		return s_cases[s_current].order == "runover" || s_cases[s_current].order == "move" || isReverseCase();
 	}
 
 	Bool hasFlag(const Spawn &spawn, const char *flag)
@@ -313,6 +325,7 @@ namespace
 				current.enemyUpgrade.clear();
 				current.mineUpgrade.clear();
 				current.destroyAfter = -1.0f;
+				current.back = FALSE;
 			}
 			else if ((key == "mine" || key == "enemy" || key == "ally") && fields.size() >= 5)
 			{
@@ -356,6 +369,8 @@ namespace
 				current.mineUpgrade = fields[1];
 			else if (key == "destroy" && fields.size() >= 2)
 				current.destroyAfter = (Real)atof(fields[1].c_str());
+			else if (key == "back")
+				current.back = TRUE;
 			else if (key == "fog")
 				current.fog = TRUE;
 			else if (key == "do" && fields.size() >= 2)
@@ -469,6 +484,9 @@ namespace
 			pos.set(spawn.x, spawn.y, TheTerrainLogic->getGroundHeight(spawn.x, spawn.y));
 			obj->setOrientation(spawn.mine ? 0.0f : PI);
 			obj->setPosition(&pos);
+			// As a building put up at once is: units path round it, rather than through it.
+			if (obj->isKindOf(KINDOF_STRUCTURE))
+				TheAI->pathfinder()->addObjectToPathfindMap(obj);
 			if (spawn.mine)
 			{
 				// Survive, so that every case gets to its end.
@@ -537,6 +555,8 @@ namespace
 			track.arrivedAfter = -1;
 			track.stopPos = pos;
 			track.afterStop = 0.0f;
+			track.backFrames[0] = track.backFrames[1] = track.noseFrames[0] = track.noseFrames[1] = 0;
+			track.facesFront = flagValue(spawn.flags, "faces") == "front";
 			(spawn.mine ? s_mine : s_enemies).push_back(track);
 			middle.x += pos.x / test.spawns.size();
 			middle.y += pos.y / test.spawns.size();
@@ -690,6 +710,7 @@ namespace
 			return;
 		}
 		const GameMessage::Type type = kind == "runover" ? GameMessage::MSG_DO_RUN_OVER
+			: kind == "reverse" ? GameMessage::MSG_DO_REVERSE_MOVETO
 			: (kind == "move" ? GameMessage::MSG_DO_MOVETO : GameMessage::MSG_DO_ARTILLERY_SLAYER);
 		std::set<Int> done;
 		for (size_t i = 0; i < s_mine.size(); ++i)
@@ -703,6 +724,22 @@ namespace
 		}
 		s_ordered = TRUE;
 		s_orderFrame = TheGameLogic->getFrame();
+	}
+
+	// Reverse: each unit gets a plain move back to where it started.
+	void giveBack()
+	{
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			if (s_mine[i].helper)
+				continue;
+			GameMessage *select = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND);
+			select->appendBooleanArgument(TRUE);
+			select->appendObjectIDArgument(s_mine[i].id);
+			GameMessage *order = TheMessageStream->appendMessage(GameMessage::MSG_DO_MOVETO);
+			order->appendLocationArgument(s_mine[i].home);
+		}
+		s_backGiven = TRUE;
 	}
 
 	void giveStop()
@@ -743,6 +780,18 @@ namespace
 			}
 			if (s_stopped)
 				track.afterStop = max(track.afterStop, flatDistance(pos, track.stopPos));
+			// Rear first or nose first: the way it moves against the way it faces.
+			const PhysicsBehavior *physics = obj->getPhysics();
+			if (s_ordered && physics && physics->getVelocityMagnitude() * LOGICFRAMES_PER_SECOND > 3.0f)
+			{
+				const Coord3D *v = physics->getVelocity();
+				const Coord3D *facing = obj->getUnitDirectionVector2D();
+				const Int leg = s_backGiven ? 1 : 0;
+				if (facing->x * v->x + facing->y * v->y < 0.0f)
+					++track.backFrames[leg];
+				else
+					++track.noseFrames[leg];
+			}
 		}
 		for (size_t i = 0; i < s_enemies.size(); ++i)
 		{
@@ -972,6 +1021,37 @@ namespace
 		return number(frames / (Real)LOGICFRAMES_PER_SECOND) + " s";
 	}
 
+	Real backShare(const Track &track, Int leg)
+	{
+		const Int all = track.backFrames[leg] + track.noseFrames[leg];
+		return all > 0 ? 100.0f * track.backFrames[leg] / all : 0.0f;
+	}
+
+	void judgeReverse(const Track &track, const std::string &who, const Object *obj)
+	{
+		const Case &test = s_cases[s_current];
+		const Int moving = track.backFrames[0] + track.noseFrames[0];
+		if (moving > LOGICFRAMES_PER_SECOND / 2)
+		{
+			if (track.facesFront)
+				check(backShare(track, 0) <= 10.0f, who + "went nose first, backwards " + number(backShare(track, 0)) + "% of the time it moved");
+			else
+				check(backShare(track, 0) >= 90.0f, who + "backed up " + number(backShare(track, 0)) + "% of the time it moved");
+		}
+		else
+			check(test.stopAfter >= 0.0f, who + "hardly moved");
+		if (test.back)
+		{
+			const Real fromHome = flatDistance(*obj->getPosition(), track.home);
+			check(s_backGiven, who + "was sent back with a plain move");
+			check(backShare(track, 1) <= 10.0f, who + "drove back nose first, backwards " + number(backShare(track, 1)) + "% of the time");
+			check(fromHome <= HOME_TOLERANCE, who + "ended " + number(fromHome) + " from its white circle");
+		}
+		s_verdict.push_back("note  " + who + "backwards " + number(backShare(track, 0)) + "% of " + seconds(moving) + " moving, up to "
+			+ number(track.offCourse) + " off its line" + (test.back ? "; on the plain move back, backwards " + number(backShare(track, 1)) + "% of "
+			+ seconds(track.backFrames[1] + track.noseFrames[1]) : std::string()));
+	}
+
 	void judgeRunOver()
 	{
 		const Case &test = s_cases[s_current];
@@ -1029,6 +1109,11 @@ namespace
 				++nearby;
 				if (s_enemies[e].crushed)
 					++runOver;
+			}
+			if (isReverseCase())
+			{
+				judgeReverse(track, who, obj);
+				continue;
 			}
 			s_verdict.push_back("note  " + who + "ran over " + number((Real)runOver) + " of " + number((Real)nearby)
 				+ " near its way, up to " + number(track.offCourse) + " off its line");
@@ -1401,7 +1486,7 @@ void FeatureTest::updateLogic()
 
 		case PHASE_START:
 			startEnemies();
-			s_ordered = s_stopped = FALSE;
+			s_ordered = s_stopped = s_backGiven = FALSE;
 			s_wantOrder = !s_cases[s_current].manual || s_unattended;
 			s_orderFrame = now;
 			s_orderAt = now + REAL_TO_INT(s_cases[s_current].delay * LOGICFRAMES_PER_SECOND);
@@ -1441,6 +1526,13 @@ void FeatureTest::updateLogic()
 			if (s_cases[s_current].manual && !s_unattended)
 				break;
 			const Bool timedOut = now > s_phaseFrame + TIMEOUT_FRAMES;
+			// Reverse: once there, a plain move back, judged with the rest.
+			if (!timedOut && s_cases[s_current].back && !s_backGiven && s_ordered && now > s_quietSince + QUIET_FRAMES)
+			{
+				giveBack();
+				s_quietSince = now;
+				break;
+			}
 			if (timedOut || (now > s_phaseFrame + QUIET_FRAMES && now > s_quietSince + QUIET_FRAMES))
 			{
 				judge(timedOut);
@@ -1666,6 +1758,10 @@ void FeatureTest::draw()
 				for (size_t e = 0; e < s_enemies.size(); ++e)
 					if (s_enemies[e].lane == (Int)i && s_enemies[e].crushed)
 						++runOver;
+				if (isReverseCase())
+					text.push_back(std::make_pair(number((Real)(i + 1)) + " " + s_mine[i].label + ": backwards " + number(backShare(s_mine[i], s_backGiven ? 1 : 0))
+						+ "% of the time moving" + (s_backGiven ? std::string(" (plain move back)") : std::string()) + ", " + number(s_mine[i].spotNow) + " to go", unitColor(i)));
+				else
 				text.push_back(std::make_pair(number((Real)(i + 1)) + " " + s_mine[i].label + ": ran over " + number((Real)runOver)
 					+ ", " + number(s_mine[i].spotNow) + " to go", unitColor(i)));
 			}
