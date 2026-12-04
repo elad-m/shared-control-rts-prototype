@@ -761,6 +761,7 @@ private:
 	void drawAmmo( const IRegion2D *healthBarRegion );							///< draw icons
 	void drawContained( const IRegion2D *healthBarRegion );					///< draw icons
 	void drawVeterancy( const IRegion2D *healthBarRegion );					///< draw veterency information
+	void drawHoldGround( const IRegion2D *healthBarRegion );					///< TheSuperHackers @feature Hold Ground marker left of the health bar
 
 	void drawEmoticon( const IRegion2D* healthBarRegion );
 	void drawHealthBar( const IRegion2D* healthBarRegion );					///< draw heath bar

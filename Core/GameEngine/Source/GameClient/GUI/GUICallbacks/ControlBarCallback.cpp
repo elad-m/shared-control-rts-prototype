@@ -315,6 +315,16 @@ WindowMsgHandledType LeftHUDInput( GameWindow *window, UnsignedInt msg,
 					// Play the unit voice response
 					pickAndPlayUnitVoiceResponse(TheInGameUI->getAllSelectedDrawables(), ( type == GameMessage::MSG_DO_REVERSE_MOVETO || type == GameMessage::MSG_DO_RUN_OVER ) ? GameMessage::MSG_DO_MOVETO : GameMessage::MSG_DO_ATTACKMOVETO);
 				}
+#if RTS_ZEROHOUR
+				// TheSuperHackers @feature Hold Ground can pick its spot on the radar too.
+				else if( command && command->getCommandType() == GUI_COMMAND_HOLD_GROUND )
+				{
+					GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_DO_HOLD_GROUND );
+					msg->appendLocationArgument( world );
+					pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_DO_MOVETO );
+					TheInGameUI->setGUICommand( nullptr );
+				}
+#endif
 				else
 				{
 					GameMessage *newMsg = nullptr;

@@ -34,6 +34,7 @@
 #include "Common/AudioSettings.h"
 #include "Common/BitFlagsIO.h"
 #include "Common/BuildAssistant.h"
+#include "Common/FileSystem.h"
 #include "Common/ClientUpdateModule.h"
 #include "Common/DrawModule.h"
 #include "Common/FramePacer.h"
@@ -2781,6 +2782,7 @@ void Drawable::drawIconUI()
 
 		//Moved this to last so that it shows up over contained and ammo icons.
 		drawVeterancy( healthBarRegion );
+		drawHoldGround( healthBarRegion );
 	}
 }
 
@@ -3771,6 +3773,68 @@ void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
 	// draw the image
 	TheDisplay->drawImage(image, screenCenter.x + 1, screenCenter.y + 1, screenCenter.x + 1 + vetBoxWidth, screenCenter.y + 1 + vetBoxHeight);
 
+}
+
+// ------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature The Hold Ground marker, from Art\Textures beside the exe (scripts/make-hold-ground-button.py):
+	* a 48x48 glyph in a 64x64 texture, drawn 12 pixels high. */
+// ------------------------------------------------------------------------------------------------
+static const Image *holdGroundMarkerImage()
+{
+	static const Image *image = nullptr;
+	static Bool looked = FALSE;
+	if( looked || TheMappedImageCollection == nullptr )
+		return image;
+	looked = TRUE;
+	image = TheMappedImageCollection->findImageByName( "SCHoldGroundMarker" );
+	if( image )
+		return image;
+	const char *file = "SCHoldGroundMarker.tga";
+	AsciiString path;
+	path.format( "Art\\Textures\\%s", file );
+	if( TheFileSystem == nullptr || !TheFileSystem->doesFileExist( path.str() ) )
+		return nullptr;
+	Image *made = newInstance(Image);
+	made->setName( "SCHoldGroundMarker" );
+	made->setFilename( file );
+	Region2D uv;
+	uv.lo.x = 8.0f / 64.0f;
+	uv.lo.y = 8.0f / 64.0f;
+	uv.hi.x = 56.0f / 64.0f;
+	uv.hi.y = 56.0f / 64.0f;
+	made->setUV( &uv );
+	made->setTextureWidth( 64 );
+	made->setTextureHeight( 64 );
+	ICoord2D size;
+	size.x = 12;
+	size.y = 12;
+	made->setImageSize( &size );
+	TheMappedImageCollection->addImage( made );
+	image = made;
+	return image;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature A unit on Hold Ground shows a marker just left of its health bar, all the time.
+	* Its owner and allies see it; enemies do not. */
+// ------------------------------------------------------------------------------------------------
+void Drawable::drawHoldGround( const IRegion2D *healthBarRegion )
+{
+	const Object *obj = getObject();
+	const AIUpdateInterface *ai = obj->getAI();
+	if( healthBarRegion == nullptr || ai == nullptr || !ai->isHoldingGround() )
+		return;
+	const Player *local = ThePlayerList->getLocalPlayer();
+	if( local == nullptr || obj->getTeam() == nullptr || local->getRelationship( obj->getTeam() ) == ENEMIES )
+		return;
+	const Image *image = holdGroundMarkerImage();
+	if( image == nullptr )
+		return;
+	const Int w = image->getImageWidth();
+	const Int h = image->getImageHeight();
+	const Int right = healthBarRegion->lo.x - 2;
+	const Int top = ( healthBarRegion->lo.y + healthBarRegion->hi.y ) / 2 - h / 2;
+	TheDisplay->drawImage( image, right - w, top, right, top + h );
 }
 
 // ------------------------------------------------------------------------------------------------

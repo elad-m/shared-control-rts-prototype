@@ -23,6 +23,7 @@
 
 #include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
+#include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/Team.h"
@@ -51,6 +52,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Weapon.h"
 
+#include <algorithm>
 #include <ctime>
 #include <set>
 #include <string>
@@ -71,6 +73,8 @@ namespace
 	const Real HOME_TOLERANCE = 60.0f;
 	const Real ARRIVE_TOLERANCE = 60.0f;	// run over: this close to its destination counts as there, more in a group
 	const Real ROLL_AFTER_STOP = 40.0f;		// run over: how far a unit may roll on after Stop
+	const Real HOLD_TOLERANCE = 25.0f;		// hold ground: how far a holding unit may be nudged or turn
+	const Real CHASE_DISTANCE = 60.0f;		// hold ground: a unit that went this far chased
 
 	struct Spawn
 	{
@@ -86,6 +90,17 @@ namespace
 		Real moveX, moveY;
 		std::vector<std::string> flags;	// awake: fights back. inside: into the building spawned last. deploy: sets up first.
 		// hp:N starts at N% health. as:NAME labels it. via:X / then:Y the repair it must pick first / later. doomed: destroyed on cue
+	};
+
+	// Hold ground: something done to my units some seconds after the case starts.
+	struct Step
+	{
+		Real at;
+		// hold [x y]: Hold Ground for the units marked hold (else all), to the spot or each where it stands;
+		// holdall [x y]: the same for all; move x y, attack (the first target), stop, guard (where each stands)
+		std::string action;
+		Bool spot;	// x y were given
+		Real x, y;
 	};
 
 	struct Case
@@ -107,6 +122,8 @@ namespace
 		std::string mineUpgrade;	// an upgrade I have in this case
 		Real destroyAfter;	// repair: seconds after the order that the doomed are destroyed, -1 for never
 		Bool back;					// reverse: when done, a plain move back to where each unit started
+		Real watch;					// hold ground: seconds the case runs at least
+		std::vector<Step> steps;	// hold ground: what is done to my units, in time order
 	};
 
 	struct Track
@@ -175,6 +192,15 @@ namespace
 		Int backFrames[2];
 		Int noseFrames[2];
 		Bool facesFront;				// mine: this one is expected to go nose first (soldiers)
+		// Hold ground.
+		std::vector<std::string> flags;
+		Int hits;							// mine: times it was damaged (and healed back)
+		Int firstHit;						// mine: frames after the start of the first hit, -1 for none
+		Coord3D anchor;					// mine: where it stands, or where a move or attack order left it
+		Bool anchored;					// mine: FALSE while an order of mine is still taking it somewhere
+		Real holdAway;					// mine: furthest from the anchor
+		Bool shooting, gone;			// enemies: began shooting, ran off
+		Coord3D away;						// enemies: where it runs to
 	};
 
 	std::string s_directory;
@@ -208,10 +234,17 @@ namespace
 	UnsignedInt s_orderAt = 0;
 	UnsignedInt s_orderFrame = 0;
 	Bool s_backGiven = FALSE;				// reverse: the plain move back has been given
+	size_t s_nextStep = 0;					// hold ground: the next step to do
+	UnsignedInt s_stepFrame = 0;			// hold ground: when the last move or attack step was done
 
 	Bool isReverseCase()
 	{
 		return s_cases[s_current].order == "reverse";
+	}
+
+	Bool isHoldCase()
+	{
+		return s_cases[s_current].order == "hold";
 	}
 
 	Bool isRepairCase()
@@ -242,6 +275,11 @@ namespace
 			if (spawn.flags[i] == flag)
 				return TRUE;
 		return FALSE;
+	}
+
+	Bool hasFlag(const Track &track, const char *flag)
+	{
+		return std::find(track.flags.begin(), track.flags.end(), std::string(flag)) != track.flags.end();
 	}
 
 	Bool isNumber(const std::string &text)
@@ -326,6 +364,7 @@ namespace
 				current.mineUpgrade.clear();
 				current.destroyAfter = -1.0f;
 				current.back = FALSE;
+				current.watch = 0.0f;
 			}
 			else if ((key == "mine" || key == "enemy" || key == "ally") && fields.size() >= 5)
 			{
@@ -371,6 +410,18 @@ namespace
 				current.destroyAfter = (Real)atof(fields[1].c_str());
 			else if (key == "back")
 				current.back = TRUE;
+			else if (key == "watch" && fields.size() >= 2)
+				current.watch = (Real)atof(fields[1].c_str());
+			else if (key == "step" && fields.size() >= 3)
+			{
+				Step step;
+				step.at = (Real)atof(fields[1].c_str());
+				step.action = fields[2];
+				step.spot = fields.size() >= 5;
+				step.x = step.spot ? (Real)atof(fields[3].c_str()) : 0.0f;
+				step.y = step.spot ? (Real)atof(fields[4].c_str()) : 0.0f;
+				current.steps.push_back(step);
+			}
 			else if (key == "fog")
 				current.fog = TRUE;
 			else if (key == "do" && fields.size() >= 2)
@@ -457,6 +508,12 @@ namespace
 		setUpgrade(enemyPlayer(), s_enemyGiven, test.enemyUpgrade);
 		setUpgrade(ThePlayerList->getLocalPlayer(), s_mineGiven, test.mineUpgrade);
 		s_destroyed = FALSE;
+		// Hold ground: what it is about only happens with the game's Retaliation option on.
+		if (isHoldCase())
+		{
+			TheWritableGlobalData->m_clientRetaliationModeEnabled = TRUE;
+			ThePlayerList->getLocalPlayer()->setLogicalRetaliationModeEnabled(TRUE);
+		}
 		const Int me = ThePlayerList->getLocalPlayer()->getPlayerIndex();
 		if (test.fog && s_revealed)
 			ThePartitionManager->undoRevealMapForPlayerPermanently(me);
@@ -489,12 +546,17 @@ namespace
 				TheAI->pathfinder()->addObjectToPathfindMap(obj);
 			if (spawn.mine)
 			{
-				// Survive, so that every case gets to its end.
-				obj->getBodyModule()->setIndestructible(TRUE);
+				// Survive, so that every case gets to its end. Hold ground: they have to be hurt to retaliate,
+				// so they are healed after each hit instead.
+				if (!isHoldCase())
+					obj->getBodyModule()->setIndestructible(TRUE);
+				if (hasFlag(spawn, "held") && obj->getAI())
+					obj->getAI()->setHoldGround(TRUE);
 				// Run over: hold fire, so that whoever dies was run over. Repair: nobody to shoot at anyway.
 				if ((isRunOverCase() || isRepairCase()) && !test.guns)
 					obj->setStatus(MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_NO_ATTACK));
 			}
+			// Attackers too, until they start shooting: otherwise they open fire on their own at whoever comes in range.
 			else if (obj->getAI() && !hasFlag(spawn, "awake"))
 			{
 				// The enemy stands there: the case is about what my units do.
@@ -557,6 +619,14 @@ namespace
 			track.afterStop = 0.0f;
 			track.backFrames[0] = track.backFrames[1] = track.noseFrames[0] = track.noseFrames[1] = 0;
 			track.facesFront = flagValue(spawn.flags, "faces") == "front";
+			track.flags = spawn.flags;
+			track.hits = 0;
+			track.firstHit = -1;
+			track.anchor = pos;
+			track.anchored = TRUE;
+			track.holdAway = 0.0f;
+			track.shooting = track.gone = FALSE;
+			track.away.set(spawn.moveX, spawn.moveY, 0.0f);
 			(spawn.mine ? s_mine : s_enemies).push_back(track);
 			middle.x += pos.x / test.spawns.size();
 			middle.y += pos.y / test.spawns.size();
@@ -651,7 +721,7 @@ namespace
 			if (spawn.mine || enemy >= s_enemies.size())
 				continue;
 			Object *obj = TheGameLogic->findObjectByID(s_enemies[enemy++].id);
-			if (!spawn.moves || obj == nullptr || obj->getAI() == nullptr)
+			if (!spawn.moves || obj == nullptr || obj->getAI() == nullptr || !flagValue(spawn.flags, "shoots").empty())
 				continue;
 			Coord3D to;
 			to.set(spawn.moveX, spawn.moveY, TheTerrainLogic->getGroundHeight(spawn.moveX, spawn.moveY));
@@ -701,6 +771,14 @@ namespace
 	void giveOrder()
 	{
 		const std::string &kind = s_cases[s_current].order;
+		// Hold ground: the steps do it all, over time.
+		if (kind == "hold")
+		{
+			s_nextStep = 0;
+			s_ordered = TRUE;
+			s_orderFrame = TheGameLogic->getFrame();
+			return;
+		}
 		if (kind == "repair")
 		{
 			selectMine(-1);
@@ -941,8 +1019,186 @@ namespace
 		s_destroyed = TRUE;
 	}
 
+	// Hold ground: whether a unit of mine is one a step is for.
+	Bool isForStep(size_t i, Bool onlyMarked)
+	{
+		Bool anyMarked = FALSE;
+		for (size_t k = 0; k < s_mine.size(); ++k)
+			if (!s_mine[k].helper && std::find(s_mine[k].flags.begin(), s_mine[k].flags.end(), "hold") != s_mine[k].flags.end())
+				anyMarked = TRUE;
+		const Bool marked = std::find(s_mine[i].flags.begin(), s_mine[i].flags.end(), "hold") != s_mine[i].flags.end();
+		return !s_mine[i].helper && (!onlyMarked || !anyMarked || marked);
+	}
+
+	void selectForStep(Bool onlyMarked, Int only = -1)
+	{
+		GameMessage *select = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND);
+		select->appendBooleanArgument(TRUE);
+		for (size_t i = 0; i < s_mine.size(); ++i)
+			if (isForStep(i, onlyMarked) && (only < 0 || (size_t)only == i))
+				select->appendObjectIDArgument(s_mine[i].id);
+	}
+
+	void doHoldSteps()
+	{
+		const Case &test = s_cases[s_current];
+		const UnsignedInt now = TheGameLogic->getFrame();
+		while (s_nextStep < test.steps.size() && now >= s_orderFrame + REAL_TO_INT(test.steps[s_nextStep].at * LOGICFRAMES_PER_SECOND))
+		{
+			const Step &step = test.steps[s_nextStep++];
+			const Bool onlyMarked = step.action == "hold";
+			if (step.action == "hold" || step.action == "holdall")
+			{
+				// As the player does it: the button or Shift+G, then a click on the spot (or on its own spot).
+				for (size_t i = 0; i < s_mine.size(); ++i)
+				{
+					const Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
+					if (step.spot || obj == nullptr || !isForStep(i, onlyMarked))
+						continue;
+					selectForStep(onlyMarked, (Int)i);
+					GameMessage *order = TheMessageStream->appendMessage(GameMessage::MSG_DO_HOLD_GROUND);
+					order->appendLocationArgument(*obj->getPosition());
+				}
+				if (step.spot)
+				{
+					selectForStep(onlyMarked);
+					Coord3D to;
+					to.set(step.x, step.y, TheTerrainLogic->getGroundHeight(step.x, step.y));
+					GameMessage *order = TheMessageStream->appendMessage(GameMessage::MSG_DO_HOLD_GROUND);
+					order->appendLocationArgument(to);
+				}
+				// From here on, how far each one goes on.
+				for (size_t i = 0; i < s_mine.size(); ++i)
+				{
+					const Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
+					if (obj)
+						s_mine[i].stopPos = *obj->getPosition();
+					s_mine[i].afterStop = 0.0f;
+					if (step.spot)
+						s_mine[i].anchored = FALSE;
+				}
+				s_stopped = TRUE;
+				s_stepFrame = now;
+			}
+			else
+			{
+				ObjectID target = INVALID_ID;
+				for (size_t e = 0; e < s_enemies.size() && target == INVALID_ID; ++e)
+					if (s_enemies[e].role == "target")
+						target = s_enemies[e].id;
+				selectForStep(FALSE);
+				if (step.action == "move")
+				{
+					Coord3D to;
+					to.set(step.x, step.y, TheTerrainLogic->getGroundHeight(step.x, step.y));
+					TheMessageStream->appendMessage(GameMessage::MSG_DO_MOVETO)->appendLocationArgument(to);
+				}
+				else if (step.action == "attack")
+					TheMessageStream->appendMessage(GameMessage::MSG_DO_ATTACK_OBJECT)->appendObjectIDArgument(target);
+				else if (step.action == "stop")
+					TheMessageStream->appendMessage(GameMessage::MSG_DO_STOP);
+				else if (step.action == "guard")
+				{
+					const Object *first = nullptr;
+					for (size_t i = 0; i < s_mine.size() && first == nullptr; ++i)
+						if (!s_mine[i].helper)
+							first = TheGameLogic->findObjectByID(s_mine[i].id);
+					if (first)
+					{
+						GameMessage *order = TheMessageStream->appendMessage(GameMessage::MSG_DO_GUARD_POSITION);
+						order->appendLocationArgument(*first->getPosition());
+						order->appendIntegerArgument(GUARDMODE_NORMAL);
+					}
+				}
+				else
+					s_error = "unknown step " + step.action;
+				// Stop and Guard leave it where it is: where it started still counts.
+				if (step.action == "move" || step.action == "attack")
+					for (size_t i = 0; i < s_mine.size(); ++i)
+						s_mine[i].anchored = FALSE;
+				s_stepFrame = now;
+			}
+		}
+	}
+
+	void measureHold()
+	{
+		const UnsignedInt now = TheGameLogic->getFrame();
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			Track &track = s_mine[i];
+			Object *obj = TheGameLogic->findObjectByID(track.id);
+			if (obj == nullptr || track.helper || obj->getAI() == nullptr || obj->isEffectivelyDead())
+				continue;
+			BodyModuleInterface *body = obj->getBodyModule();
+			if (body->getHealth() < body->getMaxHealth() - 0.5f)
+			{
+				if (track.hits++ == 0)
+					track.firstHit = (Int)(now - s_orderFrame);
+				body->setInitialHealth(100);
+			}
+			const Coord3D &pos = *obj->getPosition();
+			track.endHome = flatDistance(pos, track.home);
+			track.maxAway = max(track.maxAway, track.endHome);
+			if (s_stopped)
+				track.afterStop = max(track.afterStop, flatDistance(pos, track.stopPos));
+			if (track.firedAt < 0.0f && obj->getLastShotFiredFrame() != track.lastShot)
+				track.firedAt = 0.0f;
+			// Where an order of mine took it is where it should stay.
+			if (!track.anchored)
+			{
+				track.anchor = pos;
+				if (now > s_stepFrame + LOGICFRAMES_PER_SECOND && obj->getAI()->isIdle() && !obj->getAI()->isMoving())
+				{
+					track.anchored = TRUE;
+					track.arrivedAfter = (Int)(now - s_orderFrame);
+				}
+			}
+			else
+				track.holdAway = max(track.holdAway, flatDistance(pos, track.anchor));
+		}
+		// Attackers shoot at the unit of mine they are given, from their own range, and may run off later.
+		for (size_t e = 0; e < s_enemies.size(); ++e)
+		{
+			Track &track = s_enemies[e];
+			Object *obj = TheGameLogic->findObjectByID(track.id);
+			if (obj == nullptr || obj->isEffectivelyDead())
+			{
+				if (track.deadAfter < 0)
+					track.deadAfter = (Int)(now - s_orderFrame);
+				continue;
+			}
+			const std::string shoots = flagValue(track.flags, "shoots");
+			if (shoots.empty() || obj->getAI() == nullptr)
+				continue;
+			const std::string at = flagValue(track.flags, "at");
+			const std::string away = flagValue(track.flags, "away");
+			const size_t victim = (size_t)max(1, atoi(shoots.c_str())) - 1;
+			if (!track.shooting && victim < s_mine.size() && now >= s_orderFrame + REAL_TO_INT((Real)atof(at.c_str()) * LOGICFRAMES_PER_SECOND))
+			{
+				Object *mine = TheGameLogic->findObjectByID(s_mine[victim].id);
+				obj->getAI()->setAttitude(ATTITUDE_NORMAL);
+				if (mine)
+					obj->getAI()->aiAttackObject(mine, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
+				track.shooting = TRUE;
+			}
+			if (track.shooting && !track.gone && !away.empty() && now >= s_orderFrame + REAL_TO_INT((Real)atof(away.c_str()) * LOGICFRAMES_PER_SECOND))
+			{
+				Coord3D to = track.away;
+				to.z = TheTerrainLogic->getGroundHeight(to.x, to.y);
+				obj->getAI()->aiMoveToPosition(&to, CMD_FROM_SCRIPT);
+				track.gone = TRUE;
+			}
+		}
+	}
+
 	void measure()
 	{
+		if (isHoldCase())
+		{
+			measureHold();
+			return;
+		}
 		if (isRepairCase())
 		{
 			measureRepair();
@@ -1180,6 +1436,53 @@ namespace
 					+ (s_mine[i].homeEnd.empty() ? std::string() : "; " + s_mine[i].homeEnd));
 	}
 
+	void judgeHold()
+	{
+		if (hasRole("target"))
+			check(livingWithRole("target") == 0, "enemies to be destroyed, still alive: " + number((Real)livingWithRole("target")));
+		for (size_t i = 0; i < s_mine.size(); ++i)
+		{
+			const Track &track = s_mine[i];
+			const Object *obj = TheGameLogic->findObjectByID(track.id);
+			if (track.helper)
+				continue;
+			const std::string who = number((Real)(i + 1)) + " " + track.label + ": ";
+			if (obj == nullptr || obj->getAI() == nullptr)
+			{
+				check(FALSE, who + "is gone");
+				continue;
+			}
+			const Bool holding = obj->getAI()->isHoldingGround();
+			s_verdict.push_back("note  " + who + (holding ? "holding" : "not holding") + ", went up to " + number(track.maxAway) + " from where it started"
+				+ (track.arrivedAfter >= 0 ? ", got there after " + number(track.arrivedAfter / (Real)LOGICFRAMES_PER_SECOND) + " s, up to " + number(track.holdAway) + " from where my order left it" : std::string())
+				+ ", hit " + number((Real)track.hits) + " times" + (track.firstHit >= 0 ? " (first after " + number(track.firstHit / (Real)LOGICFRAMES_PER_SECOND) + " s)" : std::string()) + ", " + (track.firedAt >= 0.0f ? "fired" : "never fired")
+				+ (s_stopped ? ", " + number(track.afterStop) + " after the last Hold Ground" : std::string()));
+			if (hasFlag(track, "hit"))
+				check(track.hits > 0, who + "was shot at (" + number((Real)track.hits) + " hits)");
+			// Sent somewhere: a hit on the way proves nothing, a moving unit never chases.
+			if (hasFlag(track, "hit") && track.arrivedAfter >= 0)
+				check(track.firstHit >= track.arrivedAfter, who + "was first hit after it got there");
+			if (hasFlag(track, "stays"))
+				check(track.holdAway <= HOLD_TOLERANCE, who + "stayed put: at most " + number(track.holdAway) + " from where it stood");
+			// Sent somewhere by an order: the chase counts from where the order left it.
+			if (hasFlag(track, "chases") && track.arrivedAfter >= 0)
+				check(track.holdAway >= CHASE_DISTANCE, who + "went after the attacker: up to " + number(track.holdAway) + " from where my order left it");
+			else if (hasFlag(track, "chases"))
+				check(track.maxAway >= CHASE_DISTANCE, who + "went after the attacker: up to " + number(track.maxAway) + " from where it started");
+			if (hasFlag(track, "fires"))
+				check(track.firedAt >= 0.0f, who + "fired");
+			if (hasFlag(track, "holding"))
+				check(holding, who + "is holding ground at the end");
+			if (hasFlag(track, "free"))
+				check(!holding, who + "is not holding ground at the end");
+			if (hasFlag(track, "arrives"))
+				check(track.arrivedAfter >= 0, who + "got where it was sent");
+			const std::string stops = flagValue(track.flags, "stopsafter");
+			if (!stops.empty())
+				check(track.afterStop <= (Real)atof(stops.c_str()), who + "went " + number(track.afterStop) + " after Hold Ground");
+		}
+	}
+
 	void judge(Bool timedOut)
 	{
 		s_verdict.clear();
@@ -1188,6 +1491,11 @@ namespace
 			check(FALSE, s_error);
 		if (timedOut)
 			check(FALSE, "not finished after " + number(TIMEOUT_FRAMES / (Real)LOGICFRAMES_PER_SECOND) + " s");
+		if (isHoldCase())
+		{
+			judgeHold();
+			return;
+		}
 		if (isRepairCase())
 		{
 			judgeRepair();
@@ -1500,6 +1808,8 @@ void FeatureTest::updateLogic()
 		{
 			if (s_wantOrder && !s_ordered && now >= s_orderAt)
 				giveOrder();
+			if (s_ordered && isHoldCase())
+				doHoldSteps();
 			if (s_ordered && !s_stopped && s_cases[s_current].stopAfter >= 0.0f
 				&& now >= s_orderFrame + REAL_TO_INT(s_cases[s_current].stopAfter * LOGICFRAMES_PER_SECOND))
 				giveStop();
@@ -1510,10 +1820,15 @@ void FeatureTest::updateLogic()
 			Bool quiet = !s_wantOrder || s_ordered;
 			if (isRepairCase() && s_cases[s_current].destroyAfter >= 0.0f && !s_destroyed && s_ordered)
 				quiet = FALSE;
+			if (isHoldCase() && s_ordered && (s_nextStep < s_cases[s_current].steps.size()
+				|| now < s_orderFrame + REAL_TO_INT(s_cases[s_current].watch * LOGICFRAMES_PER_SECOND)))
+				quiet = FALSE;
 			for (size_t i = 0; i < s_mine.size(); ++i)
 			{
 				Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
-				if (obj && !s_mine[i].helper && obj->getAI() && (!obj->getAI()->isIdle() || obj->getAI()->isMoving()))
+				// Hold ground: one told to guard never goes idle; standing guard is quiet enough.
+				const Bool guarding = isHoldCase() && obj && obj->getAI() && obj->getAI()->getCurrentStateID() == AI_GUARD && !obj->getAI()->isMoving();
+				if (obj && !s_mine[i].helper && obj->getAI() && (!obj->getAI()->isIdle() || obj->getAI()->isMoving()) && !guarding)
 					quiet = FALSE;
 				// Healing where it stands looks idle.
 				if (obj && !s_mine[i].helper && obj->getAI() && isRepairCase() && obj->getAI()->friend_getRepairMode() != 0)
@@ -1737,7 +2052,18 @@ void FeatureTest::draw()
 			}
 			text.push_back(std::make_pair("Automatic check: " + std::string(s_passed ? "PASS" : "FAIL") + ", " + number((Real)good) + " things OK", s_passed ? green : red));
 		}
-		if (s_phase >= PHASE_SETTLE && isRepairCase())
+		if (s_phase >= PHASE_SETTLE && isHoldCase())
+		{
+			for (size_t i = 0; i < s_mine.size(); ++i)
+			{
+				const Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);
+				if (s_mine[i].helper || obj == nullptr || obj->getAI() == nullptr)
+					continue;
+				text.push_back(std::make_pair(number((Real)(i + 1)) + " " + s_mine[i].label + ": " + (obj->getAI()->isHoldingGround() ? "HOLDING" : "not holding")
+					+ ", hit " + number((Real)s_mine[i].hits) + " times, " + number(s_mine[i].endHome) + " from its white circle", unitColor(i)));
+			}
+		}
+		else if (s_phase >= PHASE_SETTLE && isRepairCase())
 		{
 			for (size_t i = 0; i < s_mine.size(); ++i)
 			{
@@ -1780,7 +2106,7 @@ void FeatureTest::draw()
 			keys = "[P] pass   [F] fail (then write why)   [R] replay   [N] next   [T] note";
 		text.push_back(std::make_pair(std::string(keys) + (s_fast ? "   [Tab] normal speed - FAST x4" : "   [Tab] fast x4"), yellow));
 
-		if (s_phase >= PHASE_SETTLE && isRepairCase())
+		if (s_phase >= PHASE_SETTLE && (isRepairCase() || isHoldCase()))
 		{
 			for (size_t i = 0; i < s_mine.size(); ++i)
 			{

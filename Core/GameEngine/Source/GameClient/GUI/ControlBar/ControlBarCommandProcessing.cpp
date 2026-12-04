@@ -211,6 +211,13 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 		TheAudio->addAudioEvent( &sound );
 	}
 
+	// TheSuperHackers @feature Pressing Hold Ground again while it waits for its spot cancels it, like Shift+G.
+	if( commandButton->getCommandType() == GUI_COMMAND_HOLD_GROUND && TheInGameUI->getGUICommand() == commandButton )
+	{
+		TheInGameUI->setGUICommand( nullptr );
+		return CBC_COMMAND_USED;
+	}
+
 	if( BitIsSet( commandButton->getOptions(), COMMAND_OPTION_NEED_TARGET ) )
 	{
 		if (commandButton->getOptions() & USES_MINE_CLEARING_WEAPONSET)
@@ -695,6 +702,8 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 			TheMessageStream->appendMessage(GameMessage::MSG_DO_REPAIR_RETURN);
 			pickAndPlayUnitVoiceResponse(TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_DO_MOVETO);
 			break;
+
+		// TheSuperHackers @feature Hold Ground needs a spot (NEED_TARGET_POS), so it is armed above like Guard.
 #endif
 
 		//---------------------------------------------------------------------------------------------

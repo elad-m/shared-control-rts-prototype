@@ -220,6 +220,7 @@ enum GUICommandType CPP_11(: Int)
 	GUI_COMMAND_EXTRA_PAGE,								///< TheSuperHackers @feature flip a full panel to the page holding the extra buttons, and back
 	GUI_COMMAND_RUN_OVER,									///< TheSuperHackers @feature arm a run-over move, added by code, not INI
 	GUI_COMMAND_REPAIR_RETURN,						///< TheSuperHackers @feature get fixed the fastest way, then go back; added by code, not INI
+	GUI_COMMAND_HOLD_GROUND,							///< TheSuperHackers @feature Hold Ground order: go to a spot and hold there (same as Shift+G), added by code, not INI
 
 	// add more commands here, don't forget to update the string command list below too ...
 
@@ -279,6 +280,7 @@ static const char *const TheGuiCommandNames[] =
 	"EXTRA_PAGE",
 	"RUN_OVER",
 	"REPAIR_RETURN",
+	"HOLD_GROUND",
 
 	nullptr
 };
@@ -373,6 +375,9 @@ public:
 	void friend_setCommandType( GUICommandType type ) { m_command = type; }
 	void friend_setLabels( const AsciiString& text, const AsciiString& description ) { m_textLabel = text; m_descriptionLabel = description; }
 	void friend_copyLookFrom( const CommandButton *button ) { m_buttonImage = button->m_buttonImage; m_commandButtonBorder = button->m_commandButtonBorder; }
+	/// TheSuperHackers @feature a code-built button that asks for a spot on the map, like Guard
+	void friend_setTargeting( UnsignedInt options, RadiusCursorType radiusCursor, const AsciiString& cursor, const AsciiString& invalidCursor )
+		{ m_options = options; m_radiusCursor = radiusCursor; m_cursorName = cursor; m_invalidCursorName = invalidCursor; }
 
 	// bleah. shouldn't be const, but is. sue me. (srj)
 	void copyImagesFrom( const CommandButton *button, Bool markUIDirtyIfChanged ) const;
@@ -1055,12 +1060,15 @@ private:
 	void addExtraMoveCommandsToMultiSelect();	///< TheSuperHackers @feature extra buttons on a multi-unit bar
 public:
 	static Bool canRunOver( const Object *obj );	///< TheSuperHackers @feature the unit gets the run-over button (and Shift+R)
+	const CommandButton *getHoldGroundButton() const { return m_holdGroundButton; }	///< TheSuperHackers @feature Shift+G arms it
 private:
 	enum { USUAL_ATTACK_MOVE_SLOT = 10 };	///< TheSuperHackers @feature where extra buttons go on a panel without attack move
 	const CommandButton *m_reverseMoveButton;
 	const CommandButton *m_artillerySlayerButton;
 	const CommandButton *m_runOverButton;
 	const CommandButton *m_repairReturnButton;
+	const CommandButton *m_holdGroundButton;
+	void showHoldGroundState( GameWindow *win );	///< TheSuperHackers @feature the button looks pushed while every selected unit holds
 	const CommandButton *m_extraPageMoreButton;
 	const CommandButton *m_extraPageBackButton;
 	Bool m_extraPageShown;					///< the selected unit's panel shows the extra page (reset on selection change)

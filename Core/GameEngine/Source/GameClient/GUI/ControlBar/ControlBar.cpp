@@ -890,6 +890,7 @@ ControlBar::ControlBar()
 	m_artillerySlayerButton = nullptr;
 	m_runOverButton = nullptr;
 	m_repairReturnButton = nullptr;
+	m_holdGroundButton = nullptr;
 	m_extraPageMoreButton = nullptr;
 	m_extraPageBackButton = nullptr;
 	m_extraPageShown = FALSE;
@@ -2126,12 +2127,15 @@ void ControlBar::createExtraMoveButtons()
 
 	const CommandButton *attackMove = nullptr;
 	const CommandButton *stop = nullptr;
+	const CommandButton *guard = nullptr;
 	for( const CommandButton *button = m_commandButtons; button; button = button->getNext() )
 	{
 		if( button->getCommandType() == GUI_COMMAND_ATTACK_MOVE && button->getButtonImage() && attackMove == nullptr )
 			attackMove = button;
 		if( button->getCommandType() == GUI_COMMAND_STOP && button->getButtonImage() && stop == nullptr )
 			stop = button;
+		if( button->getCommandType() == GUI_COMMAND_GUARD && guard == nullptr )
+			guard = button;
 	}
 	if( attackMove == nullptr )
 		return;
@@ -2164,6 +2168,15 @@ void ControlBar::createExtraMoveButtons()
 	repairReturn->friend_copyLookFrom( stop );
 	m_repairReturnButton = repairReturn;
 
+	CommandButton *holdGround = newCommandButton( "SCCommand_HoldGround" );
+	holdGround->friend_setCommandType( GUI_COMMAND_HOLD_GROUND );
+	holdGround->friend_setLabels( "CONTROLBAR:SCHoldGround", "CONTROLBAR:TooltipSCHoldGround" );
+	holdGround->friend_copyLookFrom( stop );
+	// Picks its spot like Guard: Guard's cursors, and the guard circle sized to the unit's weapon range.
+	holdGround->friend_setTargeting( NEED_TARGET_POS | OK_FOR_MULTI_SELECT, RADIUSCURSOR_HOLD_GROUND,
+		guard ? guard->getCursorName() : AsciiString::TheEmptyString, guard ? guard->getInvalidCursorName() : AsciiString::TheEmptyString );
+	m_holdGroundButton = holdGround;
+
 	CommandButton *more = newCommandButton( "SCCommand_ExtraPageMore" );
 	more->friend_setCommandType( GUI_COMMAND_EXTRA_PAGE );
 	more->friend_setLabels( "CONTROLBAR:SCExtraPageMore", "CONTROLBAR:TooltipSCExtraPageMore" );
@@ -2186,6 +2199,7 @@ void ControlBar::createExtraMoveButtons()
 		{ reverse, nullptr, "SCReverseMove.tga", "SCReverseMoveButton" },
 		{ runOver, nullptr, "SCRunOver.tga", "SCRunOverButton" },
 		{ repairReturn, nullptr, "SCRepairReturn.tga", "SCRepairReturnButton" },
+		{ holdGround, nullptr, "SCHoldGround.tga", "SCHoldGroundButton" },
 		{ more, "SSChinaCommandSetDown", "SCPageMore.tga", "SCPageMoreButton" },
 		{ back, "SSChinaCommandSetUp", "SCPageBack.tga", "SCPageBackButton" },
 	};
@@ -2279,6 +2293,7 @@ void ControlBar::addExtraMoveCommandsToMultiSelect()
 	Bool allGroundVehicles = TRUE;
 	Bool anyCrusher = FALSE;
 	Bool anyRepairable = FALSE;
+	Bool anyHolder = FALSE;
 	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
 	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
 	{
@@ -2291,12 +2306,17 @@ void ControlBar::addExtraMoveCommandsToMultiSelect()
 			anyCrusher = TRUE;
 		if( AIUpdateInterface::canRepairReturn( obj ) )
 			anyRepairable = TRUE;
+		if( AIUpdateInterface::canHoldGround( obj ) )
+			anyHolder = TRUE;
 	}
 
 	// Run over when any selected unit can crush, attack move or not; the others just make the move.
-	// Repair and Return likewise when any of them can use it.
-	const CommandButton *extra[ 4 ];
+	// Repair and Return and Hold Ground likewise when any of them can use it. Hold Ground comes first:
+	// it is the nearest to the game's own Guard and attack move.
+	const CommandButton *extra[ 5 ];
 	Int extraCount = 0;
+	if( anyHolder && m_holdGroundButton )
+		extra[ extraCount++ ] = m_holdGroundButton;
 	if( hasAttackMove )
 		extra[ extraCount++ ] = m_artillerySlayerButton;
 	if( hasAttackMove && allGroundVehicles )
@@ -2317,6 +2337,40 @@ void ControlBar::addExtraMoveCommandsToMultiSelect()
 		m_commandWindows[ slot ]->winHide( FALSE );
 		m_commandWindows[ slot ]->winEnable( TRUE );
 		setControlCommand( m_commandWindows[ slot ], m_commonCommands[ slot ] );
+	}
+#endif
+}
+
+//-------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature The Hold Ground button looks pushed, with a yellow frame, while every selected
+	* unit that can hold ground does; otherwise it has a dark yellow frame. */
+//-------------------------------------------------------------------------------------------------
+void ControlBar::showHoldGroundState( GameWindow *win )
+{
+#if RTS_ZEROHOUR
+	if( win == nullptr )
+		return;
+	Bool any = FALSE;
+	Bool all = TRUE;
+	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
+	{
+		const Object *obj = (*it)->getObject();
+		if( obj == nullptr || !AIUpdateInterface::canHoldGround( obj ) )
+			continue;
+		any = TRUE;
+		if( !obj->getAI()->isHoldingGround() )
+			all = FALSE;
+	}
+	const Bool on = any && all;
+	GadgetButtonSetBorder( win, on ? GameMakeColor( 255, 214, 40, 255 ) : GameMakeColor( 120, 100, 30, 255 ) );
+	WinInstanceData *instData = win->winGetInstanceData();
+	if( instData )
+	{
+		if( on )
+			BitSet( instData->m_state, WIN_STATE_SELECTED );
+		else
+			BitClear( instData->m_state, WIN_STATE_SELECTED );
 	}
 #endif
 }
@@ -2370,14 +2424,17 @@ const CommandSet *ControlBar::findCommandSetForObject( const Object *obj )
 	const Bool hasAttackMove = attackMoveSlot >= 0;
 	const Bool withRunOver = m_runOverButton != nullptr && canRunOver( obj );
 	const Bool withRepair = m_repairReturnButton != nullptr && AIUpdateInterface::canRepairReturn( obj );
-	if( !hasAttackMove && !withRunOver && !withRepair )
+	const Bool withHold = m_holdGroundButton != nullptr && AIUpdateInterface::canHoldGround( obj );
+	if( !hasAttackMove && !withRunOver && !withRepair && !withHold )
 		return set;
 	if( !hasAttackMove )
 		attackMoveSlot = USUAL_ATTACK_MOVE_SLOT;
 
 	const Bool withReverse = hasAttackMove && obj->isKindOf( KINDOF_VEHICLE ) && !obj->isKindOf( KINDOF_AIRCRAFT );
-	const CommandButton *extra[ 4 ];
+	const CommandButton *extra[ 5 ];
 	Int extraCount = 0;
+	if( withHold )	// first: the nearest to Guard and attack move
+		extra[ extraCount++ ] = m_holdGroundButton;
 	if( hasAttackMove )
 		extra[ extraCount++ ] = m_artillerySlayerButton;
 	if( withReverse )
@@ -2410,7 +2467,7 @@ const CommandSet *ControlBar::findCommandSetForObject( const Object *obj )
 
 	const Bool fits = freeCount >= extraCount;
 	const Bool page2 = !fits && m_extraPageShown;
-	const std::pair<const CommandSet*, Int> key( set, ( withReverse ? 1 : 0 ) | ( withRunOver ? 8 : 0 ) | ( withRepair ? 16 : 0 ) | ( fits ? 0 : ( page2 ? 4 : 2 ) ) | ( extraCount << 8 ) );
+	const std::pair<const CommandSet*, Int> key( set, ( withReverse ? 1 : 0 ) | ( withRunOver ? 8 : 0 ) | ( withRepair ? 16 : 0 ) | ( withHold ? 32 : 0 ) | ( fits ? 0 : ( page2 ? 4 : 2 ) ) | ( extraCount << 8 ) );
 	std::map<std::pair<const CommandSet*, Int>, CommandSet*>::iterator found = m_extraMoveSets.find( key );
 	if( found != m_extraMoveSets.end() )
 		return found->second;
@@ -2451,10 +2508,10 @@ const CommandSet *ControlBar::findCommandSetForObject( const Object *obj )
 				copy->friend_setCommandButton( i, nullptr );
 			if( pageSlot >= 0 )
 				copy->friend_setCommandButton( pageSlot, m_extraPageBackButton );
-			const CommandButton *items[ 5 ] = { extraCount > 0 ? extra[ 0 ] : nullptr, extraCount > 1 ? extra[ 1 ] : nullptr,
-				extraCount > 2 ? extra[ 2 ] : nullptr, extraCount > 3 ? extra[ 3 ] : nullptr, displaced };
+			const CommandButton *items[ 6 ] = { extraCount > 0 ? extra[ 0 ] : nullptr, extraCount > 1 ? extra[ 1 ] : nullptr,
+				extraCount > 2 ? extra[ 2 ] : nullptr, extraCount > 3 ? extra[ 3 ] : nullptr, extraCount > 4 ? extra[ 4 ] : nullptr, displaced };
 			Int k = 0;
-			for( Int n = 0; n < 5; n++ )
+			for( Int n = 0; n < 6; n++ )
 			{
 				if( items[ n ] == nullptr )
 					continue;
@@ -2929,6 +2986,8 @@ void ControlBar::setControlCommand( GameWindow *button, const CommandButton *com
 		GadgetButtonSetBorder(button, GameMakeColor(255, 255, 255, 255));
 	else if( commandButton->getCommandType() == GUI_COMMAND_REPAIR_RETURN )
 		GadgetButtonSetBorder(button, GameMakeColor(74, 206, 92, 255));
+	else if( commandButton->getCommandType() == GUI_COMMAND_HOLD_GROUND )
+		showHoldGroundState( button );
 
 	if (TheHotKeyManager)
 	{

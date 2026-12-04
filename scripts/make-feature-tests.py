@@ -1,6 +1,7 @@
 """Writes a feature test folder: arena.map (a flat, empty arena) and cases.txt (the scenarios).
-usage: make-feature-tests.py <output folder> [reverse | repair | runover | slayer | sweep | all]
-  runover (the default): the run-over scenarios a player watches, and the two to play
+usage: make-feature-tests.py <output folder> [hold | reverse | repair | runover | slayer | sweep | all]
+  hold (the default): Hold Ground;  reverse: reverse move;  repair: Repair and Return
+  runover: the run-over scenarios a player watches, and the two to play
   slayer: the artillery slayer scenarios;  sweep: every vehicle with Run Over, unattended;  all: everything
 
 Run it with a build from build-feature-tests.cmd:  generalszh.exe -featureTest <output folder>
@@ -545,9 +546,103 @@ def reverse_lines(case):
     return lines
 
 
+# ---- hold ground ----
+
+HX = 1100                                       # where my units stand, facing east (right)
+HUNTER = 'ChinaInfantryTankHunter'              # range 175: outshoots a Crusader (150)
+DEFENDER = 'GLAInfantryTunnelDefender'          # range 175: outshoots a Ranger (110)
+LURED = 'It is shot from out of its range; when the attacker runs off, it goes after it'
+STAYS = 'It takes the hits and stays where it is'
+
+
+def holder(name, y=Y, x=HX, flags=()):
+    return [('mine', name, x, y, 'unit') + tuple(flags)]
+
+
+def attacker(name, victim, y=Y, x=HX + 200, at=0, away=3.5, run=(HX + 700,)):
+    # walks up to its own range of my unit number `victim`, shoots, and after `away` seconds runs off east
+    return [('enemy', name, x, y, 'attacker', run[0], y, 'shoots:%d' % victim, 'at:%g' % at) + (('away:%g' % away,) if away else ())]
+
+
+HOLD = [
+    dict(title='Not holding: lured away', units=holder(TANK, flags=('chases', 'hit', 'free')) + attacker(HUNTER, 1),
+         expect=['Retaliation is on (the game option)', LURED, 'It drives back once the chase is over']),
+    dict(title='Holding: stays put', units=holder(TANK, flags=('hold', 'stays', 'hit', 'holding')) + attacker(HUNTER, 1),
+         steps=[(0, 'hold')], expect=['Hold Ground on its own spot at the start', STAYS, 'It does not follow the attacker when it runs off']),
+    dict(title='A pair: the one holding is shot',
+         units=holder(TANK, Y - 45, flags=('hold', 'stays', 'hit', 'holding')) + holder(TANK, Y + 45, flags=('chases', 'free'))
+         + attacker(HUNTER, 1, Y - 45),
+         steps=[(0, 'hold')], expect=['Only number 1 holds ground; the attacker shoots number 1', 'Number 1 stays',
+                                     'Number 2 goes after the attacker, as a friend of the one shot']),
+    dict(title='A pair: the one not holding is shot',
+         units=holder(TANK, Y - 45, flags=('hold', 'stays', 'holding')) + holder(TANK, Y + 45, flags=('chases', 'hit', 'free'))
+         + attacker(HUNTER, 2, Y + 45),
+         steps=[(0, 'hold')], expect=['Only number 1 holds ground; the attacker shoots number 2', 'Number 2 goes after it',
+                                     'Number 1 does not join in']),
+    dict(title='A soldier not holding', units=holder(RANGER, flags=('chases', 'hit', 'free')) + attacker(DEFENDER, 1, x=HX + 190),
+         expect=[LURED]),
+    dict(title='A soldier holding', units=holder(RANGER, flags=('hold', 'stays', 'hit', 'holding')) + attacker(DEFENDER, 1, x=HX + 190),
+         steps=[(0, 'hold')], expect=[STAYS]),
+    dict(title='Holding still shoots what comes in range',
+         units=holder(TANK, flags=('hold', 'stays', 'fires', 'holding')) + [('enemy', FOE_TANK, HX + 60, Y - 400, 'runner', HX + 60, Y + 400)],
+         steps=[(0, 'hold')], watch=10,
+         expect=['An enemy tank drives past close by', 'The Crusader turns its gun and fires at it, without moving']),
+    dict(title='Sent to hold a spot',
+         units=holder(TANK, flags=('stays', 'hit', 'holding', 'arrives')) + attacker(HUNTER, 1, x=HX - 520, at=12, away=19, run=(HX - 1000,)),
+         steps=[(0.5, 'hold', HX - 300, Y)], look=HX - 300, watch=26,
+         expect=['Hold Ground on a spot 300 west: it drives there', 'There it is shot at, and stays where it got to']),
+    dict(title='A group sent to hold a spot',
+         units=holder(TANK, Y - 70, flags=('stays', 'holding', 'arrives')) + holder(TANK, flags=('stays', 'hit', 'holding', 'arrives'))
+         + holder(TANK, Y + 70, flags=('stays', 'holding', 'arrives')) + attacker(HUNTER, 2, x=HX - 520, at=12, away=19, run=(HX - 1000,)),
+         steps=[(0.5, 'holdall', HX - 300, Y)], look=HX - 300, watch=26,
+         expect=['All three get Hold Ground on one spot 300 west: they drive there together', 'Number 2 is shot; none of them moves']),
+    dict(title='A move order ends it',
+         units=holder(TANK, flags=('hold', 'chases', 'hit', 'free')) + attacker(HUNTER, 1, x=HX - 520, at=12, away=19, run=(HX - 1000,)),
+         steps=[(0, 'hold'), (0.5, 'move', HX - 300, Y)], look=HX - 300, watch=26,
+         expect=['It holds ground, then is sent 300 west with a plain move', 'There it is shot at and goes after the attacker']),
+    dict(title='An attack order ends it',
+         units=holder(TANK, flags=('hold', 'free')) + [('enemy', FOE_TANK, HX + 450, Y, 'target')],
+         steps=[(0, 'hold'), (0.5, 'attack')], look=HX + 200,
+         expect=['It holds ground, then is told to attack a tank 450 away: it drives there and destroys it',
+                 'It no longer holds ground']),
+    dict(title='Stop ends it', units=holder(TANK, flags=('hold', 'chases', 'hit', 'free')) + attacker(HUNTER, 1, at=1.5, away=5),
+         steps=[(0, 'hold'), (0.5, 'stop')], expect=['Hold Ground, then Stop before the shooting starts', LURED]),
+    dict(title='Guard ends it', units=holder(TANK, flags=('hold', 'free')) + attacker(HUNTER, 1, at=1.5, away=5),
+         steps=[(0, 'hold'), (0.5, 'guard')], expect=['Hold Ground, then Guard where it stands', 'It no longer holds ground: it guards']),
+    dict(title='Hold Ground in the middle of a chase',
+         units=holder(TANK, flags=('hold', 'chases', 'hit', 'holding', 'stopsafter:30')) + attacker(HUNTER, 1, run=(HX + 1100,)),
+         steps=[(6, 'hold')], watch=13,
+         expect=['It is lured after the attacker', 'After 6 s it gets Hold Ground on its own spot: it stops there',
+                 'It does not go on chasing, nor back to its white circle']),
+    dict(title='YOUR TURN: Shift+G and the button', manual=True,
+         units=holder(TANK, Y - 80) + holder(TANK) + holder(RANGER, Y + 80)
+         + attacker(HUNTER, 1, Y - 80, at=12, away=18) + attacker(DEFENDER, 3, Y + 80, at=12, away=18),
+         todo='press Space, select all three, Shift+G (or the button) and click a spot within 12 s; then give them any other order',
+         expect=['The Hold Ground button is the first of the extra buttons, next to attack move',
+                 'After Shift+G or the button, the guard circle follows the cursor, as wide as the unit shoots',
+                 'Shift+G or the button again, or Esc, cancels; plain G is still Guard',
+                 'After the click they drive there, each with the Hold Ground mark left of its health bar',
+                 'From 12 s they are shot at and none of them moves',
+                 'Any other order (move, attack, Stop, Guard): the marks go and they chase as before']),
+]
+
+
+def hold_lines(case):
+    lines = [f'case|{case["title"]}|{"manual" if case.get("manual") else "auto"}|{case.get("look", HX + 150)}|{Y}', 'order|hold']
+    lines.append(f'watch|{case.get("watch", 9)}')
+    for step in case.get('steps', []):
+        lines.append('step|' + '|'.join(f'{field:g}' if isinstance(field, (int, float)) else str(field) for field in step))
+    for unit in case['units']:
+        lines.append('|'.join(f'{field:g}' if isinstance(field, float) else str(field) for field in unit))
+    lines.append('do|' + case.get('todo', 'just watch - the orders are given for you'))
+    lines += ['expect|' + line for line in case['expect']]
+    lines.append('end')
+    return lines
+
+
 def main():
     folder = sys.argv[1]
-    suite = sys.argv[2] if len(sys.argv) > 2 else 'reverse'
+    suite = sys.argv[2] if len(sys.argv) > 2 else 'hold'
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, 'arena.map'), 'wb') as f:
         f.write(arena())
@@ -574,6 +669,8 @@ def main():
         lines += repair_lines(case)
     for case in (REVERSE if suite in ('reverse', 'all') else []):
         lines += reverse_lines(case)
+    for case in (HOLD if suite in ('hold', 'all') else []):
+        lines += hold_lines(case)
     with open(os.path.join(folder, 'cases.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
 

@@ -32,6 +32,7 @@
 #define DEFINE_SHADOW_NAMES
 
 #include "Common/ActionManager.h"
+#include "Common/FileSystem.h"
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
 #include "Common/GameType.h"
@@ -1485,6 +1486,10 @@ void InGameUI::setRadiusCursor(RadiusCursorType cursorType, const SpecialPowerTe
 		case RADIUSCURSOR_GUARD_AREA:
 			radius = AIGuardMachine::getStdGuardRange(obj);
 			break;
+		// TheSuperHackers @feature Hold Ground: what the unit will cover from the spot, drawn like the guard circle.
+		case RADIUSCURSOR_HOLD_GROUND:
+			radius = obj->getLargestWeaponRange();
+			break;
 		case RADIUSCURSOR_FRIENDLY_SPECIALPOWER:
 		case RADIUSCURSOR_OFFENSIVE_SPECIALPOWER:
 		case RADIUSCURSOR_SUPERWEAPON_SCATTER_AREA:
@@ -1518,6 +1523,23 @@ void InGameUI::setRadiusCursor(RadiusCursorType cursorType, const SpecialPowerTe
 		return;
 
 	Coord3D pos = { 0, 0, 0 };	// will be updated right away
+	// TheSuperHackers @feature Hold Ground has its own circle, made here from the guard circle rather than in
+	// INI: the same pulse and grey-white tint, with its own picture, a white ring with red flags
+	// (Art\Textures\SCHoldGroundRadius.tga, scripts/make-hold-ground-circle.py). Without the picture it is
+	// the guard circle.
+	static Bool s_holdGroundOwnPicture = FALSE;
+	if (cursorType == RADIUSCURSOR_HOLD_GROUND && !m_radiusCursors[cursorType].valid())
+	{
+		m_radiusCursors[cursorType] = m_radiusCursors[RADIUSCURSOR_GUARD_AREA];
+		if (TheFileSystem && TheFileSystem->doesFileExist("Art\\Textures\\SCHoldGroundRadius.tga"))
+		{
+			m_radiusCursors[cursorType].friend_setLook("SCHoldGroundRadius", SHADOW_ALPHA_DECAL, GameMakeColor(240, 240, 240, 255));
+			s_holdGroundOwnPicture = TRUE;
+		}
+	}
+	// The picture's ring is 232 of its 256-pixel half width (room for the glow): so the ring is on the range.
+	if (cursorType == RADIUSCURSOR_HOLD_GROUND && s_holdGroundOwnPicture)
+		radius *= 256.0f / 232.0f;
 	m_radiusCursors[cursorType].createRadiusDecal(pos, radius, controller, m_curRadiusCursor);
 	m_curRcType = cursorType;
 

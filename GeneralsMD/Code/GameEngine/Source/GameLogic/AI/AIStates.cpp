@@ -2610,7 +2610,8 @@ StateReturnType AIAttackApproachTargetState::onEnter()
 			{
 				if (ai->getLastCommandSource() == CMD_FROM_AI && !ai->isAllowedToChase() )
 				{
-					if (!weapon->isContactWeapon())
+					// TheSuperHackers @feature A unit holding ground does not step forward to hit, contact weapon or not.
+					if (!weapon->isContactWeapon() || ai->isHoldingGround())
 					{
 						return STATE_FAILURE;
 					}

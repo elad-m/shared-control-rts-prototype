@@ -298,6 +298,7 @@ AIUpdateInterface::AIUpdateInterface( Thing *thing, const ModuleData* moduleData
 	m_repairOrderFrame = 0;
 	m_repairNextCheck = 0;
 	m_repairTries = 0;
+	m_holdGround = FALSE;
 	m_isMoving = FALSE;
 	m_isBlocked = FALSE;
 	m_isBlockedAndStuck = FALSE;
@@ -2955,6 +2956,17 @@ Bool AIUpdateInterface::canRepairReturn(const Object *obj)
 	return obj->isKindOf(KINDOF_VEHICLE) || obj->isKindOf(KINDOF_INFANTRY);
 }
 
+Bool AIUpdateInterface::canHoldGround(const Object *obj)
+{
+	if (obj == nullptr || obj->getAI() == nullptr || obj->isKindOf(KINDOF_STRUCTURE) || obj->isKindOf(KINDOF_IMMOBILE)
+			|| obj->isKindOf(KINDOF_DRONE) || obj->isKindOf(KINDOF_PROJECTILE) || obj->isKindOf(KINDOF_CANNOT_RETALIATE)
+			|| !obj->hasAnyWeapon())
+		return FALSE;
+	// Jets fly their attack runs and go home; helicopters hover and hold like ground units.
+	static const NameKeyType jetKey = NAMEKEY("JetAIUpdate");
+	return !obj->isKindOf(KINDOF_AIRCRAFT) || obj->findUpdateModule(jetKey) == nullptr;
+}
+
 /** HP per frame the unit heals by itself, and how many frames until that starts (it pauses after damage). */
 static Real selfHealRate(const Object *obj, UnsignedInt *waitFrames)
 {
@@ -3271,6 +3283,9 @@ void AIUpdateInterface::aiDoCommand(const AICommandParms* parms)
 	// TheSuperHackers @feature A player's (or script's) order ends Repair and Return; its own trips are CMD_FROM_AI.
 	if (parms->m_cmdSource == CMD_FROM_PLAYER || parms->m_cmdSource == CMD_FROM_SCRIPT)
 		stopRepairReturn();
+	// TheSuperHackers @feature And ends Hold Ground (a new Hold Ground order sets it again after its move).
+	if (parms->m_cmdSource == CMD_FROM_PLAYER || parms->m_cmdSource == CMD_FROM_SCRIPT)
+		m_holdGround = FALSE;
 
 #ifdef ALLOW_SURRENDER
 	// surrendered items have very limited options, and only via AI cmds

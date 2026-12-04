@@ -517,6 +517,12 @@ public:
 	Int friend_getRepairMode() const { return m_repairMode; }	///< for the feature tests
 	ObjectID friend_getRepairPlace() const { return m_repairPlace; }
 	static Bool canRepairReturn(const Object *obj);	///< the unit gets the Repair and Return button
+	// TheSuperHackers @feature Hold Ground, an order: the unit goes to a spot and then never moves on its
+	// own. It does not retaliate or join friends who retaliate, and does not step forward to hit with a
+	// contact weapon. It still fires at whatever is in range. The next player (or script) order ends it.
+	void setHoldGround(Bool hold) { m_holdGround = hold; }
+	Bool isHoldingGround() const { return m_holdGround; }
+	static Bool canHoldGround(const Object *obj);	///< the unit gets the Hold Ground button and Shift+G
 	void friend_endingMove();
 
 	void friend_setPath(Path *newPath);
@@ -846,6 +852,7 @@ private:
 	UnsignedInt	m_repairOrderFrame;				///< when the current trip was ordered
 	UnsignedInt	m_repairNextCheck;				///< next frame to look at progress
 	Int					m_repairTries;						///< trips that ended without the unit being fixed
+	Bool				m_holdGround;						///< TheSuperHackers @feature under a Hold Ground order; not saved
 	void updateRepairReturn();
 	Bool planRepair(Bool switchFromSelf);
 	void stopRepairReturn() { m_repairMode = 0; m_repairPlace = INVALID_ID; }

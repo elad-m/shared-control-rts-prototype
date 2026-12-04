@@ -278,6 +278,7 @@ public:
 		MSG_META_TOGGLE_PAUSE_ALT,									///< TheSuperHackers @feature Toggle game pause (alternative mapping)
 		MSG_META_ARTILLERY_SLAYER,									///< TheSuperHackers @feature Enter artillery-slayer targeting (Zero Hour)
 		MSG_META_RUN_OVER,													///< TheSuperHackers @feature Enter run-over targeting (Zero Hour)
+		MSG_META_HOLD_GROUND,												///< TheSuperHackers @feature Arm the Hold Ground order for the selected units (Zero Hour)
 		MSG_META_STEP_FRAME,												///< TheSuperHackers @feature Step one frame
 		MSG_META_STEP_FRAME_ALT,										///< TheSuperHackers @feature Step one frame (alternative mapping)
 		MSG_META_DEMO_INSTANT_QUIT,									///< bail out of game immediately
@@ -583,6 +584,7 @@ public:
 		MSG_DO_ARTILLERY_SLAYER,										///< location; attack move that only stops for enemy artillery, then backs up home
 		MSG_DO_RUN_OVER,														///< location; move on which crushers detour to run over enemies near the way
 		MSG_DO_REPAIR_RETURN,													///< no arguments; each selected unit gets fixed the fastest way, then goes back
+		MSG_DO_HOLD_GROUND,													///< location; go there and hold that ground until the next order
 		MSG_ADD_WAYPOINT,														///< location
 		MSG_DO_GUARD_POSITION,											///< Guard with the currently selected group
 		MSG_DO_GUARD_OBJECT,												///< Guard with the currently selected group

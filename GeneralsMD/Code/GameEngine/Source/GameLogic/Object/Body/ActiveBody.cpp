@@ -778,6 +778,10 @@ Bool ActiveBody::shouldRetaliate(Object *obj)
 		if (!obj->getAI()->isIdle()) {
 			return false;
 		}
+		// TheSuperHackers @feature A unit holding ground stays where it is.
+		if (obj->getAI()->isHoldingGround()) {
+			return false;
+		}
 	} else {
 		return false; // Non-ai can't retaliate. [8/26/2003]
 	}

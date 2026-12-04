@@ -255,6 +255,24 @@ static CommandStatus doGuardCommand( const CommandButton *command, GuardMode gua
 }
 
 //-------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature Hold Ground: the selected units go to the spot and hold there. */
+//-------------------------------------------------------------------------------------------------
+static CommandStatus doHoldGroundCommand( const CommandButton *command, const ICoord2D *mouse )
+{
+	if( command == nullptr || mouse == nullptr || TheInGameUI->getSelectCount() == 0 )
+		return COMMAND_COMPLETE;
+
+	Coord3D world;
+	if( !TheTacticalView->screenToTerrain( mouse, &world ) )
+		return COMMAND_COMPLETE;
+
+	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_DO_HOLD_GROUND );
+	msg->appendLocationArgument( world );
+	pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_DO_MOVETO );
+	return COMMAND_COMPLETE;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Do the set rally point command */
 //-------------------------------------------------------------------------------------------------
 static CommandStatus doAttackMoveCommand( const CommandButton *command, const ICoord2D *mouse )
@@ -483,6 +501,14 @@ GameMessageDisposition GUICommandTranslator::translateGameMessage(const GameMess
 						commandStatus = doAttackMoveCommand( command, &mouse );
 						break;
 					}
+
+#if RTS_ZEROHOUR
+					case GUI_COMMAND_HOLD_GROUND:
+					{
+						commandStatus = doHoldGroundCommand( command, &mouse );
+						break;
+					}
+#endif
 
 					//---------------------------------------------------------------------------------------
 					case GUI_COMMAND_SET_RALLY_POINT:

@@ -421,6 +421,8 @@ void ControlBar::updateContextMultiSelect()
 		else
 			m_commandWindows[ i ]->winEnable( FALSE );
 
+		if( m_commonCommands[ i ]->getCommandType() == GUI_COMMAND_HOLD_GROUND )
+			showHoldGroundState( m_commandWindows[ i ] );
 	}
 
 	// After Every change to the m_commandWIndows, we need to show fill in the missing blanks with the images

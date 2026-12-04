@@ -582,6 +582,17 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 				currentlySelectedGroup->groupRepairReturn();
 			break;
 		}
+		// TheSuperHackers @feature Hold Ground: go to the spot and hold there until the next order.
+		case GameMessage::MSG_DO_HOLD_GROUND:
+		{
+			if (currentlySelectedGroup)
+			{
+				Coord3D dest = msg->getArgument( 0 )->location;
+				currentlySelectedGroup->releaseWeaponLockForGroup(LOCKED_TEMPORARILY);	// release any temporary locks.
+				currentlySelectedGroup->groupHoldGround( &dest );
+			}
+			break;
+		}
 #endif
 		// MSG_DO_SALVAGE is intentionally set up to mimic the moveto.
 		case GameMessage::MSG_DO_SALVAGE:

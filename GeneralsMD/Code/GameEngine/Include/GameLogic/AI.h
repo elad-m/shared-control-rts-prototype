@@ -1015,6 +1015,7 @@ public:
 	void setArtillerySlayerRequestedForGroup(Bool requested, const Coord3D *spot);	///< TheSuperHackers @feature Mark or clear a pending artillery-slayer order on every member
 	void setRunOverRequestedForGroup(Bool requested, const Coord3D *destination = nullptr);	///< TheSuperHackers @feature Mark or clear a pending run-over order on every member
 	void groupRepairReturn();	///< TheSuperHackers @feature Every member gets fixed the fastest way, then goes back
+	void groupHoldGround(const Coord3D *pos);	///< TheSuperHackers @feature Hold Ground order: go to the spot and hold there
 	void setWeaponSetFlag( WeaponSetType wst );
 
 protected:

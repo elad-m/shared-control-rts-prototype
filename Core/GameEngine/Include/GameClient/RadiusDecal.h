@@ -87,4 +87,11 @@ public:
 	void createRadiusDecal(const Coord3D& pos, Real radius, const Player* owningPlayer, RadiusDecal& result) const;
 
 	static void parseRadiusDecalTemplate(INI* ini, void *instance, void * store, const void* /*userData*/);
+
+	/// TheSuperHackers @feature for a cursor made by code from a copy of another (Hold Ground, from Guard):
+	/// its own texture, drawn with that style and tint; the pulse stays the copied one
+	void friend_setLook(const AsciiString& texture, ShadowType shadowType, Color color)
+	{
+		m_name = texture; m_shadowType = shadowType; m_color = color;
+	}
 };

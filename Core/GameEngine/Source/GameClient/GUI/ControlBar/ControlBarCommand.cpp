@@ -892,6 +892,8 @@ void ControlBar::updateContextCommand()
 				GadgetCheckLikeButtonSetVisualCheck( win, FALSE );
 
 		}
+		if( command->getCommandType() == GUI_COMMAND_HOLD_GROUND )
+			showHoldGroundState( win );
 
 	}
 

@@ -3475,6 +3475,30 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			disp = DESTROY_MESSAGE;
 			break;
 		}
+		// TheSuperHackers @feature Hold Ground on Shift+G: the same as its button (pick the spot next), and
+		// pressing it again cancels.
+		case GameMessage::MSG_META_HOLD_GROUND:
+		{
+			const CommandButton *holdButton = TheControlBar ? TheControlBar->getHoldGroundButton() : nullptr;
+			if (holdButton != nullptr && TheInGameUI->getGUICommand() == holdButton)
+			{
+				TheInGameUI->setGUICommand( nullptr );
+			}
+			else if (holdButton != nullptr)
+			{
+				Bool anyHolder = FALSE;
+				const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+				for (DrawableListCIt it = selected->begin(); it != selected->end() && !anyHolder; ++it)
+				{
+					const Object *obj = (*it)->getObject();
+					anyHolder = obj != nullptr && AIUpdateInterface::canHoldGround( obj );
+				}
+				if (anyHolder)
+					TheInGameUI->setGUICommand( holdButton );
+			}
+			disp = DESTROY_MESSAGE;
+			break;
+		}
 #endif
 
 		case GameMessage::MSG_META_BEGIN_CAMERA_ROTATE_LEFT:

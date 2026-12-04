@@ -3138,6 +3138,20 @@ void AIGroup::groupRepairReturn()
 	}
 }
 
+void AIGroup::groupHoldGround(const Coord3D *pos)
+{
+	// A plain move there (the whole selection, in formation as usual); the move, like any order, ends an
+	// earlier hold. Then the members that can hold keep to the spot they reach until the next order.
+	groupMoveToPosition(pos, false, CMD_FROM_PLAYER);
+	std::list<Object *>::iterator i;
+	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
+	{
+		AIUpdateInterface *ai = (*i)->getAIUpdateInterface();
+		if (ai && AIUpdateInterface::canHoldGround(*i))
+			ai->setHoldGround(TRUE);
+	}
+}
+
 void AIGroup::releaseWeaponLockForGroup(WeaponLockType lockType)
 {
 	std::list<Object *>::iterator i;

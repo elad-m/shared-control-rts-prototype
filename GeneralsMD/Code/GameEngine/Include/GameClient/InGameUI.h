@@ -100,6 +100,7 @@ enum RadiusCursorType CPP_11(: Int)
 	RADIUSCURSOR_CLEARMINES,
 	RADIUSCURSOR_AMBULANCE,
 
+	RADIUSCURSOR_HOLD_GROUND,			///< TheSuperHackers @feature Hold Ground: its own circle (set up in code), sized to the unit's weapon range
 
 	RADIUSCURSOR_COUNT
 };
@@ -141,6 +142,8 @@ static const char *const TheRadiusCursorNames[] =
 
 	"CLEARMINES",
 	"AMBULANCE",
+
+	"HOLD_GROUND",
 
 	nullptr
 };
