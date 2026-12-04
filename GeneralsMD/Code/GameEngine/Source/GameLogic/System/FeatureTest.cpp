@@ -41,6 +41,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/AIStateMachine.h"
 #include "GameLogic/Damage.h"
+#include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -53,6 +54,7 @@
 #include "GameLogic/Weapon.h"
 
 #include <algorithm>
+#include <cstring>
 #include <ctime>
 #include <set>
 #include <string>
@@ -97,7 +99,8 @@ namespace
 	{
 		Real at;
 		// hold [x y]: Hold Ground for the units marked hold (else all), to the spot or each where it stands;
-		// holdall [x y]: the same for all; move x y, attack (the first target), stop, guard (where each stands)
+		// holdall [x y]: the same for all; move x y, attack (the first target), stop, guard (where each stands),
+		// slayer / reverse / runover / waypoint x y (Y, Z, Shift+R, a Shift-click), repair (Repair and Return)
 		std::string action;
 		Bool spot;	// x y were given
 		Real x, y;
@@ -172,6 +175,7 @@ namespace
 		Real afterStop;					// mine: how far it went after Stop
 		// Repair and Return.
 		Bool doomed;						// destroyed on cue
+		Int rankAtStart;				// pilots: its rank when the case started (a pilot climbing in raises it)
 		std::string via, then;	// mine: the repair it has to pick first, and later
 		Real hpStart;						// mine: health % at the start
 		Int firstMode;					// mine: the first repair it picked, 0 if none
@@ -246,6 +250,25 @@ namespace
 	{
 		return s_cases[s_current].order == "hold";
 	}
+
+	// Ejected pilots: a veteran vehicle is destroyed on cue (destroy|N) and its pilot is followed.
+	Bool isPilotCase()
+	{
+		return s_cases[s_current].order == "pilot";
+	}
+
+	struct Pilot
+	{
+		ObjectID id;
+		Bool mine;					// came out of one of my vehicles (else an enemy's)
+		size_t from;				// the doomed vehicle it came out of, in s_mine or s_enemies
+		Coord3D landed;			// where it first stood on the ground, out of its parachute
+		Coord3D last;				// where it was last seen
+		Int landedAfter;		// frames after the order, -1 while still in the air
+		Bool gone;					// no longer there: climbed into a vehicle (or died)
+		Bool idle;					// standing idle when last seen
+	};
+	std::vector<Pilot> s_pilots;
 
 	Bool isRepairCase()
 	{
@@ -471,6 +494,7 @@ namespace
 		}
 		s_mine.clear();
 		s_enemies.clear();
+		s_pilots.clear();
 		s_verdict.clear();
 		s_passed = FALSE;
 		s_error.clear();
@@ -550,8 +574,6 @@ namespace
 				// so they are healed after each hit instead.
 				if (!isHoldCase())
 					obj->getBodyModule()->setIndestructible(TRUE);
-				if (hasFlag(spawn, "held") && obj->getAI())
-					obj->getAI()->setHoldGround(TRUE);
 				// Run over: hold fire, so that whoever dies was run over. Repair: nobody to shoot at anyway.
 				if ((isRunOverCase() || isRepairCase()) && !test.guns)
 					obj->setStatus(MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_NO_ATTACK));
@@ -559,12 +581,19 @@ namespace
 			// Attackers too, until they start shooting: otherwise they open fire on their own at whoever comes in range.
 			else if (obj->getAI() && !hasFlag(spawn, "awake"))
 			{
+				// tough: cannot be destroyed (hold ground: an attacker my unit would kill before it runs off)
+				if (hasFlag(spawn, "tough"))
+					obj->getBodyModule()->setIndestructible(TRUE);
 				// The enemy stands there: the case is about what my units do.
 				obj->getAI()->setAttitude(ATTITUDE_SLEEP);
 			}
 			const std::string hp = flagValue(spawn.flags, "hp");
 			if (!hp.empty())
 				obj->getBodyModule()->setInitialHealth(atoi(hp.c_str()));
+			// vet:N starts at that rank (1 veteran, 2 elite, 3 heroic); pilots only come out of veterans and up.
+			const std::string vet = flagValue(spawn.flags, "vet");
+			if (!vet.empty() && obj->getExperienceTracker())
+				obj->getExperienceTracker()->setVeterancyLevel((VeterancyLevel)atoi(vet.c_str()), FALSE);
 			if (obj->isKindOf(KINDOF_STRUCTURE))
 				lastBuilding = obj;
 			else if (hasFlag(spawn, "inside") && lastBuilding && lastBuilding->getContain())
@@ -591,6 +620,7 @@ namespace
 			track.label = flagValue(spawn.flags, "as").empty() ? spawn.name : flagValue(spawn.flags, "as");
 			track.helper = spawn.role == "helper" || spawn.role == "place";
 			track.doomed = hasFlag(spawn, "doomed");
+			track.rankAtStart = (Int)obj->getVeterancyLevel();
 			track.via = flagValue(spawn.flags, "via");
 			track.then = flagValue(spawn.flags, "then");
 			track.hpStart = 100.0f * obj->getBodyModule()->getHealth() / max(1.0f, obj->getBodyModule()->getMaxHealth());
@@ -771,8 +801,27 @@ namespace
 	void giveOrder()
 	{
 		const std::string &kind = s_cases[s_current].order;
-		// Hold ground: the steps do it all, over time.
-		if (kind == "hold")
+		// Pilots: doomed ones that move (a helicopter to be shot down in the air) set off; destroy|N does the rest.
+		if (kind == "pilot")
+		{
+			size_t m = 0;
+			const Case &test = s_cases[s_current];
+			for (size_t i = 0; i < test.spawns.size(); ++i)
+			{
+				if (!test.spawns[i].mine || m >= s_mine.size())
+					continue;
+				const Track &track = s_mine[m++];
+				Object *obj = TheGameLogic->findObjectByID(track.id);
+				if (track.doomed && test.spawns[i].moves && obj && obj->getAI())
+				{
+					Coord3D to;
+					to.set(test.spawns[i].moveX, test.spawns[i].moveY, TheTerrainLogic->getGroundHeight(test.spawns[i].moveX, test.spawns[i].moveY));
+					obj->getAI()->aiMoveToPosition(&to, CMD_FROM_SCRIPT);
+				}
+			}
+		}
+		// Hold ground: the steps do it all, over time. Pilots: steps too (an order to the pilot).
+		if (kind == "hold" || kind == "pilot")
 		{
 			s_nextStep = 0;
 			s_ordered = TRUE;
@@ -1013,6 +1062,7 @@ namespace
 				if (!tracks[i].doomed || obj == nullptr)
 					continue;
 				obj->getBodyModule()->setIndestructible(FALSE);
+				tracks[i].stopPos = *obj->getPosition();	// where it died: its pilot comes out there
 				obj->kill();
 			}
 		}
@@ -1087,10 +1137,28 @@ namespace
 					if (s_enemies[e].role == "target")
 						target = s_enemies[e].id;
 				selectForStep(FALSE);
+				Coord3D to;
+				to.set(step.x, step.y, TheTerrainLogic->getGroundHeight(step.x, step.y));
 				if (step.action == "move")
+					TheMessageStream->appendMessage(GameMessage::MSG_DO_MOVETO)->appendLocationArgument(to);
+				else if (step.action == "slayer")
+					TheMessageStream->appendMessage(GameMessage::MSG_DO_ARTILLERY_SLAYER)->appendLocationArgument(to);
+				else if (step.action == "reverse")
+					TheMessageStream->appendMessage(GameMessage::MSG_DO_REVERSE_MOVETO)->appendLocationArgument(to);
+				else if (step.action == "runover")
+					TheMessageStream->appendMessage(GameMessage::MSG_DO_RUN_OVER)->appendLocationArgument(to);
+				else if (step.action == "waypoint")
+					TheMessageStream->appendMessage(GameMessage::MSG_ADD_WAYPOINT)->appendLocationArgument(to);
+				else if (step.action == "repair")
+					TheMessageStream->appendMessage(GameMessage::MSG_DO_REPAIR_RETURN);
+				else if (step.action == "pilotmove")
 				{
-					Coord3D to;
-					to.set(step.x, step.y, TheTerrainLogic->getGroundHeight(step.x, step.y));
+					// Pilots: the player sends my pilots somewhere, in place of their own run.
+					GameMessage *select = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND);
+					select->appendBooleanArgument(TRUE);
+					for (size_t p = 0; p < s_pilots.size(); ++p)
+						if (s_pilots[p].mine && !s_pilots[p].gone)
+							select->appendObjectIDArgument(s_pilots[p].id);
 					TheMessageStream->appendMessage(GameMessage::MSG_DO_MOVETO)->appendLocationArgument(to);
 				}
 				else if (step.action == "attack")
@@ -1112,8 +1180,13 @@ namespace
 				}
 				else
 					s_error = "unknown step " + step.action;
+				if (step.action == "pilotmove")
+				{
+					s_stepFrame = now;
+					continue;
+				}
 				// Stop and Guard leave it where it is: where it started still counts.
-				if (step.action == "move" || step.action == "attack")
+				if (step.action != "stop" && step.action != "guard")
 					for (size_t i = 0; i < s_mine.size(); ++i)
 						s_mine[i].anchored = FALSE;
 				s_stepFrame = now;
@@ -1131,7 +1204,8 @@ namespace
 			if (obj == nullptr || track.helper || obj->getAI() == nullptr || obj->isEffectivelyDead())
 				continue;
 			BodyModuleInterface *body = obj->getBodyModule();
-			if (body->getHealth() < body->getMaxHealth() - 0.5f)
+			// Healed after each hit, except one that starts damaged on purpose (hp:N, for Repair and Return).
+			if (flagValue(track.flags, "hp").empty() && body->getHealth() < body->getMaxHealth() - 0.5f)
 			{
 				if (track.hits++ == 0)
 					track.firstHit = (Int)(now - s_orderFrame);
@@ -1192,8 +1266,70 @@ namespace
 		}
 	}
 
+	// Pilots: picks up each pilot that came out, then follows it.
+	void measurePilots()
+	{
+		if (!s_destroyed)
+			return;
+		const UnsignedInt now = TheGameLogic->getFrame();
+		for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+		{
+			// (ShockWave keeps a dead INFANTRY helper named ...PilotNoCanEnterDummyObject: not a pilot.)
+			if (!obj->isKindOf(KINDOF_INFANTRY) || obj->isEffectivelyDead() || strstr(obj->getTemplate()->getName().str(), "Pilot") == nullptr)
+				continue;
+			Bool known = FALSE;
+			for (size_t p = 0; p < s_pilots.size() && !known; ++p)
+				known = s_pilots[p].id == obj->getID();
+			if (known)
+				continue;
+			// It belongs to the nearest doomed vehicle of its side.
+			Pilot pilot;
+			pilot.id = obj->getID();
+			pilot.mine = obj->getControllingPlayer() == ThePlayerList->getLocalPlayer();
+			pilot.from = 0;
+			Real best = 1.0e9f;
+			const std::vector<Track> &side = pilot.mine ? s_mine : s_enemies;
+			for (size_t i = 0; i < side.size(); ++i)
+			{
+				const Real d = flatDistance(*obj->getPosition(), side[i].stopPos);
+				if (side[i].doomed && d < best)
+				{
+					best = d;
+					pilot.from = i;
+				}
+			}
+			pilot.landed = pilot.last = *obj->getPosition();
+			pilot.landedAfter = -1;
+			pilot.gone = FALSE;
+			pilot.idle = FALSE;
+			s_pilots.push_back(pilot);
+		}
+		for (size_t p = 0; p < s_pilots.size(); ++p)
+		{
+			Pilot &pilot = s_pilots[p];
+			const Object *obj = TheGameLogic->findObjectByID(pilot.id);
+			if (obj == nullptr || obj->isEffectivelyDead())
+			{
+				pilot.gone = TRUE;
+				continue;
+			}
+			pilot.last = *obj->getPosition();
+			pilot.idle = obj->getAI() && obj->getAI()->isIdle() && !obj->getAI()->isMoving();
+			if (pilot.landedAfter < 0 && obj->getContainedBy() == nullptr && !obj->isSignificantlyAboveTerrain())
+			{
+				pilot.landedAfter = (Int)(now - s_orderFrame);
+				pilot.landed = pilot.last;
+			}
+		}
+	}
+
 	void measure()
 	{
+		if (isPilotCase())
+		{
+			measurePilots();
+			return;
+		}
 		if (isHoldCase())
 		{
 			measureHold();
@@ -1436,6 +1572,96 @@ namespace
 					+ (s_mine[i].homeEnd.empty() ? std::string() : "; " + s_mine[i].homeEnd));
 	}
 
+	// Pilots. On the doomed vehicle: pilot:LABEL (climbs into that vehicle), pilot:base (runs to the
+	// Command Center labelled base and waits there), pilot:stays (stays where it landed), pilot:there
+	// (goes where the pilotmove step sent it, and stays).
+	void judgePilots()
+	{
+		const Case &test = s_cases[s_current];
+		for (int side = 0; side < 2; ++side)
+		{
+			const std::vector<Track> &tracks = side == 0 ? s_mine : s_enemies;
+			for (size_t i = 0; i < tracks.size(); ++i)
+			{
+				if (!tracks[i].helper)
+					continue;
+				const Object *obj = TheGameLogic->findObjectByID(tracks[i].id);
+				const Int rank = obj ? (Int)obj->getVeterancyLevel() : -1;
+				if (rank != tracks[i].rankAtStart && obj && obj->isKindOf(KINDOF_VEHICLE))
+					s_verdict.push_back("note  " + tracks[i].label + ": rank " + number((Real)tracks[i].rankAtStart) + " -> " + number((Real)rank));
+			}
+		}
+		for (int side = 0; side < 2; ++side)
+		{
+			const std::vector<Track> &tracks = side == 0 ? s_mine : s_enemies;
+			for (size_t i = 0; i < tracks.size(); ++i)
+			{
+				const std::string expect = flagValue(tracks[i].flags, "pilot");
+				if (!tracks[i].doomed || expect.empty())
+					continue;
+				const std::string who = (side == 0 ? "my " : "the enemy's ") + tracks[i].label + "'s pilot: ";
+				const Pilot *pilot = nullptr;
+				for (size_t p = 0; p < s_pilots.size() && pilot == nullptr; ++p)
+					if (s_pilots[p].mine == (side == 0) && s_pilots[p].from == i)
+						pilot = &s_pilots[p];
+				if (pilot == nullptr)
+				{
+					check(FALSE, who + "came out");
+					continue;
+				}
+				s_verdict.push_back("note  " + who + (pilot->landedAfter >= 0 ? "on the ground after " + number(pilot->landedAfter / (Real)LOGICFRAMES_PER_SECOND) + " s, " : std::string("never landed, "))
+					+ (pilot->gone ? std::string("gone") : "ended " + number(flatDistance(pilot->last, pilot->landed)) + " from where it landed" + (pilot->idle ? ", idle" : ", still busy")));
+				if (expect == "stays")
+				{
+					check(!pilot->gone, who + "is still there");
+					check(flatDistance(pilot->last, pilot->landed) <= 30.0f, who + "stayed where it landed");
+				}
+				else if (expect == "there")
+				{
+					Coord3D target;
+					target.zero();
+					for (size_t s = 0; s < test.steps.size(); ++s)
+						if (test.steps[s].action == "pilotmove")
+							target.set(test.steps[s].x, test.steps[s].y, 0.0f);
+					check(!pilot->gone, who + "is still there");
+					check(flatDistance(pilot->last, target) <= 40.0f, who + "went where I sent it: " + number(flatDistance(pilot->last, target)) + " from the spot");
+				}
+				else
+				{
+					// A place (vehicle or Command Center) of the pilot's side, by label.
+					const Track *place = nullptr;
+					for (size_t k = 0; k < tracks.size() && place == nullptr; ++k)
+						if (tracks[k].helper && tracks[k].label == expect)
+							place = &tracks[k];
+					const Object *placeObj = place ? TheGameLogic->findObjectByID(place->id) : nullptr;
+					if (placeObj == nullptr)
+					{
+						check(FALSE, who + "has a place labelled " + expect);
+						continue;
+					}
+					if (placeObj->isKindOf(KINDOF_STRUCTURE))
+					{
+						check(!pilot->gone, who + "is still there");
+						check(flatDistance(pilot->last, *placeObj->getPosition()) <= 200.0f,
+							who + "waits at the " + expect + ": " + number(flatDistance(pilot->last, *placeObj->getPosition())) + " from its middle");
+						check(pilot->idle, who + "stands idle there");
+					}
+					else
+					{
+						check(pilot->gone, who + "climbed in somewhere");
+						check((Int)placeObj->getVeterancyLevel() > place->rankAtStart, who + "climbed into the " + expect + " (its rank went up)");
+						for (size_t k = 0; k < tracks.size(); ++k)
+						{
+							const Object *other = TheGameLogic->findObjectByID(tracks[k].id);
+							if (&tracks[k] != place && tracks[k].helper && other && other->isKindOf(KINDOF_VEHICLE))
+								check((Int)other->getVeterancyLevel() == tracks[k].rankAtStart, who + "left the " + tracks[k].label + " alone");
+						}
+					}
+				}
+			}
+		}
+	}
+
 	void judgeHold()
 	{
 		if (hasRole("target"))
@@ -1491,6 +1717,11 @@ namespace
 			check(FALSE, s_error);
 		if (timedOut)
 			check(FALSE, "not finished after " + number(TIMEOUT_FRAMES / (Real)LOGICFRAMES_PER_SECOND) + " s");
+		if (isPilotCase())
+		{
+			judgePilots();
+			return;
+		}
 		if (isHoldCase())
 		{
 			judgeHold();
@@ -1808,7 +2039,7 @@ void FeatureTest::updateLogic()
 		{
 			if (s_wantOrder && !s_ordered && now >= s_orderAt)
 				giveOrder();
-			if (s_ordered && isHoldCase())
+			if (s_ordered && (isHoldCase() || isPilotCase()))
 				doHoldSteps();
 			if (s_ordered && !s_stopped && s_cases[s_current].stopAfter >= 0.0f
 				&& now >= s_orderFrame + REAL_TO_INT(s_cases[s_current].stopAfter * LOGICFRAMES_PER_SECOND))
@@ -1820,9 +2051,15 @@ void FeatureTest::updateLogic()
 			Bool quiet = !s_wantOrder || s_ordered;
 			if (isRepairCase() && s_cases[s_current].destroyAfter >= 0.0f && !s_destroyed && s_ordered)
 				quiet = FALSE;
-			if (isHoldCase() && s_ordered && (s_nextStep < s_cases[s_current].steps.size()
+			if ((isHoldCase() || isPilotCase()) && s_ordered && (s_nextStep < s_cases[s_current].steps.size()
 				|| now < s_orderFrame + REAL_TO_INT(s_cases[s_current].watch * LOGICFRAMES_PER_SECOND)))
 				quiet = FALSE;
+			// Pilots: not over before the destruction, nor while a pilot is still in the air or on its way.
+			if (isPilotCase() && (!s_destroyed || (s_pilots.empty() && now < s_orderFrame + REAL_TO_INT((s_cases[s_current].destroyAfter + 3.0f) * LOGICFRAMES_PER_SECOND))))
+				quiet = FALSE;
+			for (size_t p = 0; p < s_pilots.size(); ++p)
+				if (!s_pilots[p].gone && (!s_pilots[p].idle || s_pilots[p].landedAfter < 0))
+					quiet = FALSE;
 			for (size_t i = 0; i < s_mine.size(); ++i)
 			{
 				Object *obj = TheGameLogic->findObjectByID(s_mine[i].id);

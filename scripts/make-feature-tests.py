@@ -1,6 +1,6 @@
 """Writes a feature test folder: arena.map (a flat, empty arena) and cases.txt (the scenarios).
-usage: make-feature-tests.py <output folder> [hold | reverse | repair | runover | slayer | sweep | all]
-  hold (the default): Hold Ground;  reverse: reverse move;  repair: Repair and Return
+usage: make-feature-tests.py <output folder> [hold | pilot | reverse | repair | runover | slayer | sweep | all]
+  hold (the default): Hold Ground;  pilot: ejected pilots;  reverse: reverse move;  repair: Repair and Return
   runover: the run-over scenarios a player watches, and the two to play
   slayer: the artillery slayer scenarios;  sweep: every vehicle with Run Over, unattended;  all: everything
 
@@ -559,9 +559,23 @@ def holder(name, y=Y, x=HX, flags=()):
     return [('mine', name, x, y, 'unit') + tuple(flags)]
 
 
-def attacker(name, victim, y=Y, x=HX + 200, at=0, away=3.5, run=(HX + 700,)):
-    # walks up to its own range of my unit number `victim`, shoots, and after `away` seconds runs off east
-    return [('enemy', name, x, y, 'attacker', run[0], y, 'shoots:%d' % victim, 'at:%g' % at) + (('away:%g' % away,) if away else ())]
+HELI = 'AmericaVehicleComanche'                # range 200
+# A Comanche shot at itself is never lured: the game chases attackers only up to 200 away (MaxRetaliationDistance),
+# which is inside the Comanche's own range, so it shoots first, and a unit busy shooting does not retaliate. It is
+# lured when a friend near it (120) is shot, by an attacker out of its own reach: a tank in front, the Comanche
+# behind it, the Tank Hunter shooting the tank once the Comanche is up.
+
+
+def heli_case(flags):
+    return (holder(TANK, flags=('hit', 'free')) + holder(HELI, x=HX - 100, flags=flags)
+            + attacker(HUNTER, 1, at=2, away=5.5))
+
+
+def attacker(name, victim, y=Y, x=HX + 200, at=0, away=3.5, run=(HX + 700,), tough=False):
+    # walks up to its own range of my unit number `victim`, shoots, and after `away` seconds runs off east;
+    # tough: cannot be destroyed (a Comanche would kill it before it runs)
+    return [('enemy', name, x, y, 'attacker', run[0], y, 'shoots:%d' % victim, 'at:%g' % at) + (('away:%g' % away,) if away else ())
+            + (('tough',) if tough else ())]
 
 
 HOLD = [
@@ -609,6 +623,24 @@ HOLD = [
          steps=[(0, 'hold'), (0.5, 'stop')], expect=['Hold Ground, then Stop before the shooting starts', LURED]),
     dict(title='Guard ends it', units=holder(TANK, flags=('hold', 'free')) + attacker(HUNTER, 1, at=1.5, away=5),
          steps=[(0, 'hold'), (0.5, 'guard')], expect=['Hold Ground, then Guard where it stands', 'It no longer holds ground: it guards']),
+    dict(title='Artillery Slayer (Y) ends it', units=holder(TANK, flags=('hold', 'free')),
+         steps=[(0, 'hold'), (0.5, 'slayer', HX + 300, Y)], expect=['Hold Ground, then an artillery-slayer order', 'It no longer holds ground']),
+    dict(title='Reverse Move (Z) ends it', units=holder(TANK, flags=('hold', 'free')),
+         steps=[(0, 'hold'), (0.5, 'reverse', HX - 250, Y)], look=HX - 100, expect=['Hold Ground, then it backs up 250', 'It no longer holds ground']),
+    dict(title='Run Over (Shift+R) ends it', units=holder(TANK, flags=('hold', 'free')),
+         steps=[(0, 'hold'), (0.5, 'runover', HX + 300, Y)], expect=['Hold Ground, then a run-over move', 'It no longer holds ground']),
+    dict(title='A Shift-click waypoint ends it', units=holder(TANK, flags=('hold', 'free')),
+         steps=[(0, 'hold'), (0.5, 'waypoint', HX + 300, Y)], expect=['Hold Ground, then a Shift-click on a spot', 'It no longer holds ground']),
+    dict(title='Repair and Return while holding (data only)', units=holder(TANK, flags=('hold', 'hp:40')) + place(WF, HX - 350),
+         steps=[(0, 'hold'), (0.5, 'repair')], look=HX - 150, watch=20,
+         expect=['Damaged, holding ground; then Repair and Return', 'It gets fixed at the War Factory and comes back',
+                 'Not judged yet: the note says whether it still holds ground']),
+    dict(title='A helicopter not holding', units=heli_case(('chases', 'free')),
+         expect=['The tank in front (1) is shot; the Comanche (2) hovers behind it, out of reach of the shooter',
+                 'The Comanche goes after the shooter, as a friend of the one shot']),
+    dict(title='A helicopter holding', units=heli_case(('hold', 'stays', 'holding')),
+         steps=[(0, 'hold')], expect=['The Comanche (2) holds ground where it is; the tank in front (1) is shot',
+                                      'The Comanche stays; the tank goes after the shooter']),
     dict(title='Hold Ground in the middle of a chase',
          units=holder(TANK, flags=('hold', 'chases', 'hit', 'holding', 'stopsafter:30')) + attacker(HUNTER, 1, run=(HX + 1100,)),
          steps=[(6, 'hold')], watch=13,
@@ -625,6 +657,59 @@ HOLD = [
                  'From 12 s they are shot at and none of them moves',
                  'Any other order (move, attack, Stop, Guard): the marks go and they chase as before']),
 ]
+
+
+# Ejected pilots: a veteran vehicle of mine is destroyed (after `destroy` s); its pilot should make for the
+# nearest vehicle it may climb into (a lower rank than its own), else its Command Center, else stay put.
+PX = 1100
+HUMVEE, CC = 'AmericaVehicleHumvee', 'AmericaCommandCenter'
+
+
+def doomed(name, pilot, x=PX, y=Y, rank=1, owner='mine', to=None):
+    return [(owner, name, x, y, 'unit') + (tuple(to) if to else ()) + ('doomed', 'vet:%d' % rank, 'pilot:' + pilot)]
+
+
+PILOT = [
+    dict(title='Into the Humvee nearby', units=doomed(TANK, 'humvee') + place(HUMVEE, PX - 200, label='humvee'),
+         expect=['A veteran Crusader is destroyed; its pilot runs to the Humvee 200 away and climbs in',
+                 'The Humvee becomes a veteran']),
+    dict(title='The nearer of two vehicles',
+         units=doomed(TANK, 'near') + place(HUMVEE, PX - 150, label='near') + place(HUMVEE, PX + 500, label='far'),
+         look=PX + 150, expect=['The pilot climbs into the near Humvee, not the far one']),
+    dict(title='A vehicle of its own rank is skipped',
+         units=doomed(TANK, 'regular') + place(HUMVEE, PX - 120, label='veteran', flags=('vet:1',))
+         + place(HUMVEE, PX + 350, label='regular'),
+         look=PX + 100, expect=['The near Humvee is a veteran already, like the pilot', 'It runs on to the regular one further away']),
+    dict(title='No vehicle: to the Command Center', units=doomed(TANK, 'base') + place(CC, PX - 550, label='base'),
+         look=PX - 250, expect=['No vehicle to climb into: it runs to my Command Center and waits there']),
+    dict(title='Neither: stays put', units=doomed(TANK, 'stays'), watch=8,
+         expect=['No vehicle and no Command Center: it stays where it came out']),
+    dict(title='An order on the way replaces it',
+         units=doomed(TANK, 'there') + place(HUMVEE, PX + 700, label='humvee'),
+         steps=[(3.5, 'pilotmove', PX - 250, Y)], look=PX + 150, watch=14,
+         expect=['It starts for the Humvee far away', 'I send it somewhere else: it goes there and stays, it does not set off again']),
+    dict(title="An enemy's pilot goes to an enemy vehicle",
+         units=doomed(TANK, 'theirs', owner='enemy') + place(HUMVEE, PX - 120, label='mine')
+         + place(HUMVEE, PX + 300, label='theirs', owner='enemy'),
+         look=PX + 100, expect=["An enemy veteran Crusader is destroyed; its pilot skips my Humvee and climbs into its own side's"]),
+    dict(title='Shot down in the air: lands, then goes',
+         units=doomed(HELI, 'humvee', to=(PX + 400, Y)) + place(HUMVEE, PX + 250, Y + 200, label='humvee'),
+         destroy=5, look=PX + 250, watch=20,
+         expect=['A veteran Comanche is destroyed in flight', 'Its pilot comes down by parachute, then runs to the Humvee and climbs in']),
+]
+
+
+def pilot_lines(case):
+    lines = [f'case|{case["title"]}|auto|{case.get("look", PX)}|{Y}', 'order|pilot', f'destroy|{case.get("destroy", 1):g}']
+    lines.append(f'watch|{case.get("watch", 6)}')
+    for step in case.get('steps', []):
+        lines.append('step|' + '|'.join(f'{field:g}' if isinstance(field, (int, float)) else str(field) for field in step))
+    for unit in case['units']:
+        lines.append('|'.join(f'{field:g}' if isinstance(field, float) else str(field) for field in unit))
+    lines.append('do|just watch - the vehicle is destroyed for you')
+    lines += ['expect|' + line for line in case['expect']]
+    lines.append('end')
+    return lines
 
 
 def hold_lines(case):
@@ -671,6 +756,8 @@ def main():
         lines += reverse_lines(case)
     for case in (HOLD if suite in ('hold', 'all') else []):
         lines += hold_lines(case)
+    for case in (PILOT if suite in ('pilot', 'all') else []):
+        lines += pilot_lines(case)
     with open(os.path.join(folder, 'cases.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
 
