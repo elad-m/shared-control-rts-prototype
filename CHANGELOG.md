@@ -8,6 +8,19 @@ title shows which one is running. Downloads:
 Setup guides: [SHOCKWAVE.md](SHOCKWAVE.md), [ESCALATED.md](ESCALATED.md),
 [SHARED_CONTROL.md](SHARED_CONTROL.md).
 
+## 0.10.0
+
+- **Hold Ground**: press **Shift+G** or its button (the first extra button),
+  then click a spot on the map or radar. The units drive there and hold it:
+  they never chase whoever shoots at them or a friend, but still fire at
+  anything in range. While you pick the spot, a white circle with red flags
+  shows their weapon range. Holding units show a small flag left of their
+  health bar, to you and your allies. Any other order ends it, Repair and
+  Return included; pressing the button or Shift+G again cancels the pick.
+- **Pilots** shot down in the air now also run to a vehicle or the Command
+  Center once they land. Before, they stood where their parachute came down.
+- The window title reads **Shared Control 0.10.0**.
+
 ## 0.9.1
 
 - **Shift+R** starts Run Over, like its button; pressing it again cancels.
