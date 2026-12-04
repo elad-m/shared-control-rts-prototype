@@ -3274,7 +3274,9 @@ void AIUpdateInterface::aiDoCommand(const AICommandParms* parms)
 		return;
 
 	// TheSuperHackers @feature An order given to a freshly ejected pilot replaces its auto-return.
-	m_pilotAutoReturnPending = FALSE;
+	// Only an order: the parachute idles its rider as it lands (CMD_FROM_AI), which must not.
+	if (parms->m_cmdSource == CMD_FROM_PLAYER || parms->m_cmdSource == CMD_FROM_SCRIPT)
+		m_pilotAutoReturnPending = FALSE;
 	// TheSuperHackers @feature Likewise an order replaces an artillery slayer's trip home.
 	m_artillerySlayerReturnPending = FALSE;
 	// TheSuperHackers @feature And ends a run-over move (a new run-over order starts again on its move).
