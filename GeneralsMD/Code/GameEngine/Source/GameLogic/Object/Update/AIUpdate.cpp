@@ -3014,6 +3014,9 @@ static Real healerReach(const Object *healer, const Object *obj, Real *rate)
 void AIUpdateInterface::startRepairReturn()
 {
 	Object *me = getObject();
+	// TheSuperHackers @feature An order like any other: it ends Hold Ground. (Its trips are AI commands,
+	// which leave the flag alone in aiDoCommand.)
+	m_holdGround = FALSE;
 	if (!canRepairReturn(me) || isAiInDeadState() || me->getContainedBy() != nullptr)
 		return;
 	stopRepairReturn();
