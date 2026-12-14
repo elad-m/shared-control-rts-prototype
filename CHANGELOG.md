@@ -8,6 +8,15 @@ title shows which one is running. Downloads:
 Setup guides: [SHOCKWAVE.md](SHOCKWAVE.md), [ESCALATED.md](ESCALATED.md),
 [SHARED_CONTROL.md](SHARED_CONTROL.md).
 
+## 0.11.0
+
+- **Hotkey letters**: every command bar button shows the key that presses it,
+  in its bottom-left corner. Our own buttons too: **Y** Artillery Slayer,
+  **Z** Reverse Move, and an up arrow (Shift) before **R** for Run Over and
+  **G** for Hold Ground. The letter is grey while the button cannot be used.
+  Buttons without a working key show nothing.
+- The window title reads **Shared Control 0.11.0**.
+
 ## 0.10.0
 
 - **Hold Ground**: press **Shift+G** or its button (the first extra button),
