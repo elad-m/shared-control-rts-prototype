@@ -94,6 +94,7 @@ public:
 
 	void addHotKey( GameWindow *win, const AsciiString& key);
 	Bool executeHotKey( const AsciiString& key); // called front eh HotKeyTranslator
+	AsciiString findHotKey( const GameWindow *win ) const; ///< TheSuperHackers @feature the key that presses this button, empty if none does
 
 	AsciiString searchHotKey( const AsciiString& label);
 	AsciiString searchHotKey( const UnicodeString& uStr );

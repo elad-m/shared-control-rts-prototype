@@ -974,6 +974,7 @@ protected:
 	Bool hasReadySpecialPowerShortcut( Player *player );
 
 	GameWindow *m_commandWindows[ MAX_COMMANDS_PER_SET ];			///< command window controls for easy access
+	DisplayString *m_commandKeyStrings[ MAX_COMMANDS_PER_SET ];	///< TheSuperHackers @feature each button's hotkey letter, made when first drawn
 	const CommandButton *m_commonCommands[ MAX_COMMANDS_PER_SET ];	///< shared commands we will use for multi-selection
 
 		// removed from multiplayer branch
@@ -1074,6 +1075,7 @@ private:
 	Bool m_extraPageShown;					///< the selected unit's panel shows the extra page (reset on selection change)
 public:
 	void toggleExtraPage() { m_extraPageShown = !m_extraPageShown; markUIDirty(); }
+	void drawCommandKey( GameWindow *window );	///< TheSuperHackers @feature the hotkey letter in the corner of a command button
 private:
 	std::map<std::pair<const CommandSet*, Int>, CommandSet*> m_extraMoveSets;	///< (set, with reverse?) -> copy with the extra buttons
 

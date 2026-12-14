@@ -194,6 +194,17 @@ Bool HotKeyManager::executeHotKey( const AsciiString& keyIn )
 }
 
 //-----------------------------------------------------------------------------
+AsciiString HotKeyManager::findHotKey( const GameWindow *win ) const
+{
+	for( HotKeyMap::const_iterator it = m_hotKeyMap.begin(); it != m_hotKeyMap.end(); ++it )
+	{
+		if( it->second.m_win == win )
+			return it->first;
+	}
+	return AsciiString::TheEmptyString;
+}
+
+//-----------------------------------------------------------------------------
 AsciiString HotKeyManager::searchHotKey( const AsciiString& label)
 {
 	return searchHotKey(TheGameText->fetch(label));

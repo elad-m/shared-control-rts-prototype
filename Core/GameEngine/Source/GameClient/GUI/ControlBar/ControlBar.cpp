@@ -83,6 +83,8 @@
 #include "GameClient/ControlBarResizer.h"
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/HotKey.h"
+#include "GameClient/Keyboard.h"
+#include "GameClient/MetaEvent.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/GUICallbacks.h"
 
@@ -91,6 +93,57 @@
 
 // PUBLIC /////////////////////////////////////////////////////////////////////////////////////////
 ControlBar *TheControlBar = nullptr;
+
+//-------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature A command button as always, plus its hotkey letter on top. */
+//-------------------------------------------------------------------------------------------------
+static void commandButtonDraw( GameWindow *window, WinInstanceData *instData )
+{
+	GameWinDrawFunc buttonDraw = BitIsSet( window->winGetStatus(), WIN_STATUS_IMAGE )
+		? TheWindowManager->getPushButtonImageDrawFunc() : TheWindowManager->getPushButtonDrawFunc();
+	if( buttonDraw )
+		buttonDraw( window, instData );
+	if( TheControlBar )
+		TheControlBar->drawCommandKey( window );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature The key that presses a command button, and whether it needs Shift.
+	* Only keys that really work: of two buttons sharing a letter, the game only presses the first.
+	* Keys with Ctrl or Alt (possible in a player's own CommandMap.ini) are not shown. */
+//-------------------------------------------------------------------------------------------------
+static AsciiString findCommandKey( const GameWindow *window, const CommandButton *command, Bool *withShift )
+{
+	*withShift = FALSE;
+	AsciiString key = TheHotKeyManager ? TheHotKeyManager->findHotKey( window ) : AsciiString::TheEmptyString;
+#if RTS_ZEROHOUR
+	// The code-built buttons have no letter in their text; their keys are in the key map.
+	GameMessage::Type meta = GameMessage::MSG_INVALID;
+	switch( command->getCommandType() )
+	{
+		case GUI_COMMAND_ARTILLERY_SLAYER:	meta = GameMessage::MSG_META_ARTILLERY_SLAYER; break;
+		case GUI_COMMAND_REVERSE_MOVE:			return "Z";	// fixed: held while clicking, see CommandXlat.cpp
+		case GUI_COMMAND_RUN_OVER:					meta = GameMessage::MSG_META_RUN_OVER; break;
+		case GUI_COMMAND_HOLD_GROUND:				meta = GameMessage::MSG_META_HOLD_GROUND; break;
+		default: break;
+	}
+	if( key.isEmpty() && meta != GameMessage::MSG_INVALID && TheMetaMap && TheKeyboard )
+	{
+		for( const MetaMapRec *map = TheMetaMap->getFirstMetaMapRec(); map; map = map->m_next )
+		{
+			if( map->m_meta != meta || map->m_key == MK_NONE || ( map->m_modState != NONE && map->m_modState != SHIFT ) )
+				continue;
+			const WideChar letter = TheKeyboard->getPrintableKey( (KeyDefType)map->m_key, 0 );
+			if( letter == L'\0' )
+				continue;
+			key.concat( (char)letter );
+			*withShift = map->m_modState == SHIFT;
+			break;
+		}
+	}
+#endif
+	return key;
+}
 
 const Image* ControlBar::m_rankVeteranIcon	= nullptr;
 const Image* ControlBar::m_rankEliteIcon		= nullptr;
@@ -929,6 +982,7 @@ ControlBar::ControlBar()
 	for( i = 0; i < MAX_COMMANDS_PER_SET; i++ )
 	{
 		m_commandWindows[ i ] = nullptr;
+		m_commandKeyStrings[ i ] = nullptr;
 	// removed from multiplayer branch
 		//m_commandMarkers[ i ] = nullptr;
 	}
@@ -1007,6 +1061,13 @@ ControlBar::ControlBar()
 ControlBar::~ControlBar()
 {
 	clearExtraMoveSets();
+
+	for( Int keyString = 0; keyString < MAX_COMMANDS_PER_SET; keyString++ )
+	{
+		if( m_commandKeyStrings[ keyString ] && TheDisplayStringManager )
+			TheDisplayStringManager->freeDisplayString( m_commandKeyStrings[ keyString ] );
+		m_commandKeyStrings[ keyString ] = nullptr;
+	}
 
 	if(m_scienceLayout)
 	{
@@ -1164,6 +1225,7 @@ void ControlBar::init()
 				m_commandWindows[ i ]->winGetPosition(&commandPos.x, &commandPos.y);
 				m_commandWindows[ i ]->winGetSize(&commandSize.x, &commandSize.y);
 				m_commandWindows[ i ]->winSetStatus( WIN_STATUS_USE_OVERLAY_STATES );
+				m_commandWindows[ i ]->winSetDrawFunc( commandButtonDraw );
 			}
 
 	// removed from multiplayer branch
@@ -3741,6 +3803,65 @@ static void specialPowerTabDraw( GameWindow *window, WinInstanceData *instData )
 		const Int dot = MAX( 3, height / 3 );
 		TheDisplay->drawFillRect( x + width - dot - 1, y + 1, dot, dot, GameMakeColor( 239, 159, 39, 255 ) );
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** TheSuperHackers @feature The button's hotkey letter, white on a dark square in its bottom-left
+	* corner; an arrow before it means with Shift. Grey while the button cannot be pressed. */
+//-------------------------------------------------------------------------------------------------
+void ControlBar::drawCommandKey( GameWindow *window )
+{
+	Int slot = 0;
+	while( slot < MAX_COMMANDS_PER_SET && m_commandWindows[ slot ] != window )
+		slot++;
+	const CommandButton *command = slot < MAX_COMMANDS_PER_SET ? (const CommandButton *)GadgetButtonGetData( window ) : nullptr;
+	if( command == nullptr || !TheDisplayStringManager )
+		return;
+
+	Bool withShift;
+	const AsciiString key = findCommandKey( window, command, &withShift );
+	if( key.isEmpty() )
+		return;
+
+	Int x, y, width, height;
+	window->winGetScreenPosition( &x, &y );
+	window->winGetSize( &width, &height );
+	const Int box = MAX( 12, height * 3 / 10 );
+
+	DisplayString *&text = m_commandKeyStrings[ slot ];
+	if( text == nullptr )
+		text = TheDisplayStringManager->newDisplayString();
+	if( text == nullptr )
+		return;
+	text->setFont( TheWindowManager->winFindFont( "Arial", MAX( 7, box * 6 / 10 ), TRUE ) );
+	UnicodeString letter;
+	letter.concat( (WideChar)toupper( (UnsignedByte)key.getCharAt( 0 ) ) );
+	text->setText( letter );
+	Int textWidth, textHeight;
+	text->getSize( &textWidth, &textHeight );
+
+	const Int arrow = withShift ? ( box / 2 ) | 1 : 0;	// odd, so it has a middle
+	const Int gap = withShift ? MAX( 1, box / 10 ) : 0;
+	const Int boxWidth = MAX( box, arrow + gap + textWidth + box / 3 );
+	const Int top = y + height - box;
+	const Bool enabled = BitIsSet( window->winGetStatus(), WIN_STATUS_ENABLED );
+	const Color color = enabled ? GameMakeColor( 255, 255, 255, 255 ) : GameMakeColor( 150, 150, 150, 255 );
+
+	TheDisplay->drawFillRect( x, top, boxWidth, box, GameMakeColor( 20, 20, 20, 190 ) );
+	Int left = x + ( boxWidth - arrow - gap - textWidth ) / 2;
+	if( withShift )
+	{
+		// The Shift arrow: a triangle over a stem. Drawn, as the game's fonts do not have the sign.
+		const Int half = arrow / 2;
+		const Int stem = MAX( 1, half - 1 );
+		const Int arrowTop = top + ( box - half - 1 - stem ) / 2;
+		for( Int row = 0; row <= half; row++ )
+			TheDisplay->drawFillRect( left + half - row, arrowTop + row, row * 2 + 1, 1, color );
+		const Int stemHalf = half / 2;
+		TheDisplay->drawFillRect( left + half - stemHalf, arrowTop + half + 1, stemHalf * 2 + 1, stem, color );
+		left += arrow + gap;
+	}
+	text->draw( left, top + ( box - textHeight ) / 2, color, GameMakeColor( 0, 0, 0, 0 ) );
 }
 
 void ControlBar::createSpecialPowerTabs()
